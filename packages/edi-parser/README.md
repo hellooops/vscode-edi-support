@@ -9,6 +9,15 @@
 - Built-in schema resources for X12, EDIFACT and VDA.
 - Optional `customSchemas` and `schemaResolver` hooks for caller-side overrides.
 
+## License
+
+The parser code is MIT-licensed. The bundled schema terms apply to the covered
+JSON data and authorize its use for EDI inspection within the official VS Code
+extension. For standalone parsing, provide schemas you have the right to use
+via `schemaResolver`, or obtain separate written authorization for the bundled
+data. The full terms are in `dist/LICENSE.txt` in the package and in the
+[repository license](https://github.com/hellooops/vscode-edi-support/blob/main/LICENSE.txt).
+
 ## Install
 
 Inside this monorepo-like repository, the root extension depends on it through:
@@ -29,8 +38,21 @@ npm install D:\Dev\vscode-edi-support\packages\edi-parser
 
 ## Quick start
 
+The example reads caller-provided bundles keyed by `ediType:release:version`.
+Each value has the `SchemaLoadResult` shape described below.
+
 ```js
 const { createParser, detectEdiType } = require("edi-parser");
+const schemaBundles = require("./authorized-schema-bundles.json");
+
+function schemaResolver({ ediType, release, version }) {
+  const key = `${ediType}:${release}:${version}`;
+  const bundle = schemaBundles[key];
+  if (!bundle) {
+    throw new Error(`No authorized schema bundle for ${key}`);
+  }
+  return bundle;
+}
 
 async function main() {
   const text = [
@@ -45,7 +67,7 @@ async function main() {
 
   console.log(detectEdiType(text));
 
-  const parser = createParser(text);
+  const parser = createParser(text, { schemaResolver });
   const document = await parser?.parse();
   console.log(document?.interchanges.length);
   console.log(document?.getSegments().map(segment => segment.id));
@@ -58,12 +80,13 @@ main().catch(console.error);
 
 ### `customSchemas`
 
-Use `customSchemas` when you want to extend qualifier dictionaries without replacing the built-in schema bundle.
+Use `customSchemas` to add qualifiers to the schema selected by the resolver.
 
 ```js
 const { X12Parser } = require("edi-parser");
 
 new X12Parser(text, {
+  schemaResolver, // Use the resolver from Quick start.
   customSchemas: {
     x12: {
       "00401": {
@@ -96,32 +119,12 @@ For EDIFACT control/service segments, use the `_service` scope:
 
 ### `schemaResolver`
 
-Use `schemaResolver` when you want to load schemas from your own storage, patch unsupported releases, or override the package defaults.
+Use `schemaResolver` to load schemas you have the right to use from your own storage.
 
 Resolver strategy is:
 
 1. External `schemaResolver` runs first.
-2. If it returns `undefined`, `edi-parser` falls back to its built-in schema resources.
-
-```js
-const { createParser, loadBuiltInSchemaBundle } = require("edi-parser");
-
-const parser = createParser(text, {
-  schemaResolver: request => {
-    if (request.ediType === "x12" && request.release === "99999") {
-      return loadBuiltInSchemaBundle({
-        ediType: "x12",
-        release: "00401",
-        version: request.version,
-      });
-    }
-
-    return undefined;
-  },
-});
-
-parser?.parse();
-```
+2. If it returns `undefined`, `edi-parser` falls back to its built-in schema resources. To use caller-provided schemas exclusively, return a bundle or throw for each request, as in Quick start.
 
 If you want stronger typing for external schema bundles, use the exported raw schema types:
 
@@ -196,6 +199,6 @@ npm --prefix packages/edi-parser run test
 
 ## Notes for future publishing
 
-- Keep `dist/**/*.js`, `dist/**/*.d.ts` and `dist/schemas/**/*` in the published package.
-- If this package is moved out of the current repository, preserve the schema copy step in `scripts/copySchemas.js`.
+- Keep `dist/**/*.js`, `dist/**/*.d.ts`, `dist/schemas/**/*` and `dist/LICENSE.txt` in the published package.
+- If this package is moved out of the current repository, preserve the schema and license copy step in `scripts/copySchemas.js`.
 - The extension currently still keeps thin compatibility re-exports in `src/parser/*` and `src/schemas/schemas.ts`; these are for migration safety, not the source of truth.

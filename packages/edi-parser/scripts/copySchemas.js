@@ -40,3 +40,8 @@ for (const directoryName of schemaDirectories) {
     path.join(targetRoot, directoryName)
   );
 }
+
+fs.copyFileSync(
+  path.resolve(__dirname, "../../../LICENSE.txt"),
+  path.resolve(targetRoot, "../LICENSE.txt")
+);

@@ -11,7 +11,7 @@
   "engines": {
     "vscode": "^1.78.0"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE.txt",
   "homepage": "https://github.com/hellooops/vscode-edi-support/blob/main/README.md",
   "repository": {
     "type": "git",

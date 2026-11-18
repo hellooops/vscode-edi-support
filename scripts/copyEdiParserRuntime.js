@@ -49,6 +49,7 @@ fs.writeFileSync(
     {
       name: packageJson.name,
       version: packageJson.version,
+      license: packageJson.license,
       main: packageJson.main,
       types: packageJson.types,
     },

@@ -15,8 +15,8 @@
     <a href="https://marketplace.visualstudio.com/items?itemName=DericLee.edi-edifact-support">
       <img src="https://img.shields.io/visual-studio-marketplace/i/DericLee.edi-edifact-support?color=007acc&style=for-the-badge" alt="VS Marketplace Installs" />
     </a>
-    <a href="./LICENSE">
-      <img src="https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge" alt="MIT License" />
+    <a href="./LICENSE.txt">
+      <img src="https://img.shields.io/badge/License-MIT%20code%20%7C%20Schema%20terms-blue.svg?style=for-the-badge" alt="MIT code and bundled schema terms" />
     </a>
     <a href="https://github.com/hellooops/vscode-edi-support/stargazers">
       <img src="https://img.shields.io/github/stars/hellooops/vscode-edi-support?style=social" alt="GitHub stars" />
@@ -122,4 +122,9 @@ No tracked issues are listed here right now. If you hit one, please open an issu
 
 ## 📄 License
 
-Licensed under the [MIT License](./LICENSE).
+The project code is MIT-licensed. The [bundled schema terms](./LICENSE.txt)
+permit individuals and organizations to use the covered schema data to open,
+preview and inspect EDI files within the official VS Code extension, including
+at work. Uses outside the extension require separate written authorization for
+rights controlled by the project, including standalone parser use, reuse in
+other products and exporting schema data for use outside the extension.

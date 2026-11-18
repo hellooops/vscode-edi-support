@@ -1,0 +1,71 @@
+EDI Support license terms
+
+The MIT License below applies to the project's software and associated
+documentation. The bundled schema data identified in the Schema files
+section is outside that grant and is subject to the terms that follow it.
+
+MIT License
+
+Copyright (c) 2017 Deric Lee
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Bundled Schema License
+
+To the extent Deric Lee has the right to license the schema material, Deric
+Lee grants individuals and organizations permission to use it as bundled in
+official releases of the DericLee.edi-edifact-support VS Code extension,
+solely to open, preview and inspect their own EDI files or files they are
+authorized to access. This includes the extension's interactive descriptions
+and diagnostics and applies to personal and business use. Copies made in the
+ordinary course of installing and running the official extension for those
+purposes are allowed.
+
+For rights controlled by Deric Lee, any other use requires separate written
+authorization. Examples include extracting schema data,
+exporting it for use outside the extension (including in standalone HTML),
+modifying it for reuse, redistributing it, using it from a standalone parser,
+and incorporating it into another extension, product, script or service.
+These terms apply to the bundled schema material. Users retain their rights
+in the contents of their own EDI files.
+
+Third-party material remains subject to its applicable terms and notices.
+Rights already validly granted under earlier licenses remain in effect.
+
+Schema files
+
+The scope is the 194 JSON files identified below. The source directory is
+packages/edi-parser/src/schemas, and the corresponding packaged files reside
+under dist/schemas in the parser runtime. In each listed release directory,
+the two covered filenames are <release>.json and <release>_versions.json.
+
+edifact (140 files)
+021 3.0 4.1 D00A D00B D01A D01B D01C D02A D02B D03A D03B D04A D04B
+D05A D05B D06A D06B D07A D07B D08A D08B D09A D09B D10A D10B D11A D11B
+D12A D12B D13A D13B D14A D14B D15A D15B D16A D16B D17A D17B D18A D18B
+D19A D19B D20A D20B D21A D21B D22A D22B D23A D24A D911 D912 D921 D932
+D93A D94A D94B D95A D95B D96A D96B D97A D97B D98A D98B D99A D99B S93A
+
+x12 (50 files)
+002001 002002 002003 00204 00301 00302 00303 00304 00305 00306 00307
+00401 00402 00403 00404 00405 00501 00502 00503 00504 00505 00601 00602
+00603 00701
+
+vda (4 files)
+02 03
