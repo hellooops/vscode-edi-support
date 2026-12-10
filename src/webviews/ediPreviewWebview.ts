@@ -1,7 +1,6 @@
 import * as vscode from "vscode";
 import WebviewProvider from "./webviewProvider";
 
-// TODO: change to existing webview if already exists
 // TODO: only update relative webview if edi file is changed.
 
 export const DEFAULT_DOCUMENT_CHANGE_DEBOUNCE_DELAY_MS = 150;
@@ -11,11 +10,15 @@ const pendingUpdateTimers: Map<string, ReturnType<typeof setTimeout>> = new Map(
 let previewEventsRegistered = false;
 let documentChangeDebounceDelayMs = DEFAULT_DOCUMENT_CHANGE_DEBOUNCE_DELAY_MS;
 
-function clearPendingPreviewUpdate(fileName: string) {
-  const timer = pendingUpdateTimers.get(fileName);
+function getDocumentKey(document: vscode.TextDocument) {
+  return document.uri?.toString() ?? document.fileName;
+}
+
+function clearPendingPreviewUpdate(documentKey: string) {
+  const timer = pendingUpdateTimers.get(documentKey);
   if (timer !== undefined) {
     clearTimeout(timer);
-    pendingUpdateTimers.delete(fileName);
+    pendingUpdateTimers.delete(documentKey);
   }
 }
 
@@ -29,40 +32,41 @@ export function schedulePreviewUpdate(
   document: vscode.TextDocument,
   delayMs: number = documentChangeDebounceDelayMs
 ) {
-  const fileName = document.fileName;
-  clearPendingPreviewUpdate(fileName);
+  const documentKey = getDocumentKey(document);
+  clearPendingPreviewUpdate(documentKey);
   const timer = setTimeout(() => {
-    pendingUpdateTimers.delete(fileName);
-    if (webviewsProvidersMap.get(fileName) !== webviewProvider) {
+    pendingUpdateTimers.delete(documentKey);
+    if (webviewsProvidersMap.get(documentKey) !== webviewProvider) {
       return;
     }
     webviewProvider.update(document).catch(() => undefined);
   }, delayMs);
-  pendingUpdateTimers.set(fileName, timer);
+  pendingUpdateTimers.set(documentKey, timer);
 }
 
 export function createWebview(context: vscode.ExtensionContext) {
   const currentDocument = vscode.window.activeTextEditor?.document;
   if (!currentDocument) return;
-  const fileName = currentDocument.fileName;
-  let webviewProvider = webviewsProvidersMap.get(fileName);
+  const documentKey = getDocumentKey(currentDocument);
+  let webviewProvider = webviewsProvidersMap.get(documentKey);
   if (webviewProvider) {
+    webviewProvider.panel?.reveal(vscode.ViewColumn.Two, true);
     return;
   }
 
-  webviewProvider = new WebviewProvider(fileName, context);
+  webviewProvider = new WebviewProvider(currentDocument.fileName, context);
   webviewProvider.create(currentDocument);
   webviewProvider.onDidDispose(() => {
-    clearPendingPreviewUpdate(fileName);
-    webviewsProvidersMap.delete(fileName);
+    clearPendingPreviewUpdate(documentKey);
+    webviewsProvidersMap.delete(documentKey);
   });
-  webviewsProvidersMap.set(fileName, webviewProvider);
+  webviewsProvidersMap.set(documentKey, webviewProvider);
   ensurePreviewEventsRegistered(context);
 }
 
 export async function exportPreviewHtml(panel?: vscode.WebviewPanel) {
   const activePanel = panel ?? [...webviewsProvidersMap.values()].find(item => item.panel?.active)?.panel ?? (vscode.window.activeTextEditor
-    ? webviewsProvidersMap.get(vscode.window.activeTextEditor.document.fileName)?.panel
+    ? webviewsProvidersMap.get(getDocumentKey(vscode.window.activeTextEditor.document))?.panel
     : undefined);
   if (!activePanel) {
     return;
@@ -87,13 +91,13 @@ export function ensurePreviewEventsRegistered(
   const textDocumentDisposable = vscode.workspace.onDidChangeTextDocument(event => {
     if (!event?.document) return;
     if (event.contentChanges && event.contentChanges.length === 0) return;
-    const webviewProvider = webviewsProvidersMap.get(event.document.fileName);
+    const webviewProvider = webviewsProvidersMap.get(getDocumentKey(event.document));
     if (!webviewProvider) return;
     schedulePreviewUpdate(webviewProvider, event.document);
   });
   const selectionDisposable = vscode.window.onDidChangeTextEditorSelection(event => {
     if (!event.textEditor.document) return;
-    const webviewProvider = webviewsProvidersMap.get(event.textEditor.document.fileName);
+    const webviewProvider = webviewsProvidersMap.get(getDocumentKey(event.textEditor.document));
     if (!webviewProvider) return;
     const startOffset = event.textEditor.document.offsetAt(event.selections[0].start);
     webviewProvider.onSelectionChange(startOffset).catch(() => undefined);
@@ -119,8 +123,8 @@ export const previewWebviewTestHooks = {
   getDocumentChangeDebounceDelay() {
     return documentChangeDebounceDelayMs;
   },
-  hasPendingUpdate(fileName: string) {
-    return pendingUpdateTimers.has(fileName);
+  hasPendingUpdate(documentKey: string) {
+    return pendingUpdateTimers.has(documentKey);
   },
   getPendingUpdateCount() {
     return pendingUpdateTimers.size;

@@ -94,6 +94,7 @@ suite("EDI Preview Webview Test Suite", () => {
     let textDocumentListener: ((event: vscode.TextDocumentChangeEvent) => unknown) | undefined;
     let selectionListener: ((event: vscode.TextEditorSelectionChangeEvent) => unknown) | undefined;
     const createdProviders: WebviewProvider[] = [];
+    const revealCalls: unknown[][] = [];
     let createCount = 0;
     let updateCount = 0;
     let selectionCount = 0;
@@ -110,6 +111,9 @@ suite("EDI Preview Webview Test Suite", () => {
       createCount++;
       createdProviders.push(this);
       this.panel = {
+        reveal: (...args: unknown[]) => {
+          revealCalls.push(args);
+        },
         webview: {
           postMessage: async () => true,
         },
@@ -144,6 +148,7 @@ suite("EDI Preview Webview Test Suite", () => {
       createWebview(context);
 
       assert.strictEqual(createCount, 1);
+      assert.deepStrictEqual(revealCalls, [[vscode.ViewColumn.Two, true]]);
       assert.ok(textDocumentListener);
       assert.ok(selectionListener);
 
@@ -166,6 +171,144 @@ suite("EDI Preview Webview Test Suite", () => {
 
       createWebview(context);
       assert.strictEqual(createCount, 2);
+    } finally {
+      (vscode.workspace as any).onDidChangeTextDocument = originalOnDidChangeTextDocument;
+      (vscode.window as any).onDidChangeTextEditorSelection = originalOnDidChangeTextEditorSelection;
+      WebviewProvider.prototype.create = originalCreate;
+      WebviewProvider.prototype.onDidDispose = originalOnDidDispose;
+      WebviewProvider.prototype.update = originalUpdate;
+      WebviewProvider.prototype.onSelectionChange = originalOnSelectionChange;
+      createdProviders.forEach(provider => provider.disposeCallback?.());
+      previewWebviewTestHooks.resetRegistrationState();
+    }
+  });
+
+  test("createWebview should key previews by document URI so same-fileName documents are tracked independently", async () => {
+    const originalOnDidChangeTextDocument = vscode.workspace.onDidChangeTextDocument;
+    const originalOnDidChangeTextEditorSelection = vscode.window.onDidChangeTextEditorSelection;
+    const originalCreate = WebviewProvider.prototype.create;
+    const originalOnDidDispose = WebviewProvider.prototype.onDidDispose;
+    const originalUpdate = WebviewProvider.prototype.update;
+    const originalOnSelectionChange = WebviewProvider.prototype.onSelectionChange;
+    let textDocumentListener: ((event: vscode.TextDocumentChangeEvent) => unknown) | undefined;
+    let selectionListener: ((event: vscode.TextEditorSelectionChangeEvent) => unknown) | undefined;
+    const createdProviders: WebviewProvider[] = [];
+    const updates: Array<{ provider: WebviewProvider; document: vscode.TextDocument }> = [];
+    const selections: Array<{ provider: WebviewProvider; startOffset: number }> = [];
+    const revealCalls: Array<{ provider: WebviewProvider; args: unknown[] }> = [];
+
+    (vscode.workspace as any).onDidChangeTextDocument = (listener: (event: vscode.TextDocumentChangeEvent) => unknown) => {
+      textDocumentListener = listener;
+      return new vscode.Disposable(() => {});
+    };
+    (vscode.window as any).onDidChangeTextEditorSelection = (listener: (event: vscode.TextEditorSelectionChangeEvent) => unknown) => {
+      selectionListener = listener;
+      return new vscode.Disposable(() => {});
+    };
+    WebviewProvider.prototype.create = function() {
+      createdProviders.push(this);
+      const provider = this;
+      this.panel = {
+        reveal: (...args: unknown[]) => {
+          revealCalls.push({ provider, args });
+        },
+        webview: {
+          postMessage: async () => true,
+        },
+      } as any;
+      return {} as vscode.WebviewPanel;
+    };
+    WebviewProvider.prototype.onDidDispose = function(callback: () => any) {
+      this.disposeCallback = callback;
+    };
+    WebviewProvider.prototype.update = async function(document: vscode.TextDocument) {
+      updates.push({ provider: this, document });
+      return [];
+    };
+    WebviewProvider.prototype.onSelectionChange = async function(startOffset: number) {
+      selections.push({ provider: this, startOffset });
+    };
+
+    const untitledDocument = {
+      ...EdiMockFactory.createMockDocument("ISA*00*~", "x12"),
+      uri: vscode.Uri.parse("untitled:Untitled-1"),
+      fileName: "test.x12",
+    } as vscode.TextDocument;
+    const gitDocument = {
+      ...EdiMockFactory.createMockDocument("ISA*01*~", "x12"),
+      uri: vscode.Uri.parse("git:/test.x12"),
+      fileName: "test.x12",
+    } as vscode.TextDocument;
+    const context = {
+      subscriptions: [] as vscode.Disposable[],
+    } as vscode.ExtensionContext;
+    const setActiveDocument = (document: vscode.TextDocument) => {
+      Object.defineProperty(vscode.window, "activeTextEditor", {
+        value: { document },
+        configurable: true,
+      });
+    };
+    const changeEvent = (document: vscode.TextDocument) =>
+      ({ document, contentChanges: [{}] } as unknown as vscode.TextDocumentChangeEvent);
+    const selectionEvent = (document: vscode.TextDocument, character: number) =>
+      ({
+        textEditor: { document },
+        selections: [new vscode.Selection(0, character, 0, character)],
+        kind: vscode.TextEditorSelectionChangeKind.Command,
+      } as unknown as vscode.TextEditorSelectionChangeEvent);
+
+    try {
+      previewWebviewTestHooks.resetRegistrationState();
+      previewWebviewTestHooks.setDocumentChangeDebounceDelay(15);
+
+      setActiveDocument(untitledDocument);
+      createWebview(context);
+      setActiveDocument(gitDocument);
+      createWebview(context);
+
+      assert.strictEqual(createdProviders.length, 2);
+      assert.notStrictEqual(createdProviders[0], createdProviders[1]);
+      // panel titles still come from fileName
+      assert.strictEqual(createdProviders[0].fileName, "test.x12");
+      assert.strictEqual(createdProviders[1].fileName, "test.x12");
+      assert.ok(textDocumentListener);
+      assert.ok(selectionListener);
+
+      // reopening the untitled preview reveals only its own panel
+      setActiveDocument(untitledDocument);
+      createWebview(context);
+      assert.strictEqual(createdProviders.length, 2);
+      assert.strictEqual(revealCalls.length, 1);
+      assert.strictEqual(revealCalls[0].provider, createdProviders[0]);
+      assert.deepStrictEqual(revealCalls[0].args, [vscode.ViewColumn.Two, true]);
+
+      // edits debounce independently per URI (same fileName would collide under the old key)
+      await textDocumentListener!(changeEvent(untitledDocument));
+      await textDocumentListener!(changeEvent(gitDocument));
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(untitledDocument.uri.toString()), true);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(gitDocument.uri.toString()), true);
+      assert.strictEqual(previewWebviewTestHooks.getPendingUpdateCount(), 2);
+      await waitForCondition(() => updates.length === 2);
+      assert.strictEqual(updates.length, 2);
+      assert.ok(updates.some(update => update.provider === createdProviders[0] && update.document === untitledDocument));
+      assert.ok(updates.some(update => update.provider === createdProviders[1] && update.document === gitDocument));
+
+      await selectionListener!(selectionEvent(gitDocument, 2));
+      await selectionListener!(selectionEvent(untitledDocument, 1));
+      assert.strictEqual(selections.length, 2);
+      assert.deepStrictEqual(selections[0], { provider: createdProviders[1], startOffset: 2 });
+      assert.deepStrictEqual(selections[1], { provider: createdProviders[0], startOffset: 1 });
+
+      // disposing one preview stops only its own updates
+      createdProviders[0].disposeCallback?.();
+      await textDocumentListener!(changeEvent(untitledDocument));
+      await textDocumentListener!(changeEvent(gitDocument));
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(untitledDocument.uri.toString()), false);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(gitDocument.uri.toString()), true);
+      await waitForCondition(() => updates.length === 3);
+      assert.strictEqual(updates.length, 3);
+      assert.strictEqual(updates[2].provider, createdProviders[1]);
+      assert.strictEqual(updates[2].document, gitDocument);
     } finally {
       (vscode.workspace as any).onDidChangeTextDocument = originalOnDidChangeTextDocument;
       (vscode.window as any).onDidChangeTextEditorSelection = originalOnDidChangeTextEditorSelection;
@@ -434,7 +577,7 @@ suite("EDI Preview Webview Test Suite", () => {
 
       // empty contentChanges are ignored
       await textDocumentListener!(changeEvent(document, []));
-      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), false);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.uri.toString()), false);
       await new Promise(resolve => setTimeout(resolve, 80));
       assert.strictEqual(updateCount, 0);
 
@@ -446,7 +589,7 @@ suite("EDI Preview Webview Test Suite", () => {
       await textDocumentListener!(changeEvent(thirdDocument, [{}]));
       await textDocumentListener!(changeEvent(fourthDocument, [{}]));
       assert.strictEqual(updateCount, 0);
-      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), true);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.uri.toString()), true);
       assert.strictEqual(previewWebviewTestHooks.getPendingUpdateCount(), 1);
       await waitForCondition(() => updateCount === 1);
       assert.strictEqual(updateCount, 1);
@@ -454,9 +597,9 @@ suite("EDI Preview Webview Test Suite", () => {
 
       // panel disposal cancels a pending debounced update
       await textDocumentListener!(changeEvent(document, [{}]));
-      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), true);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.uri.toString()), true);
       createdProviders[0].disposeCallback?.();
-      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), false);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.uri.toString()), false);
       await new Promise(resolve => setTimeout(resolve, 80));
       assert.strictEqual(updateCount, 1);
 
@@ -464,9 +607,9 @@ suite("EDI Preview Webview Test Suite", () => {
       createWebview(context);
       assert.strictEqual(createdProviders.length, 2);
       await textDocumentListener!(changeEvent(document, [{}]));
-      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), true);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.uri.toString()), true);
       context.subscriptions.forEach(disposable => disposable.dispose());
-      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), false);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.uri.toString()), false);
       await new Promise(resolve => setTimeout(resolve, 80));
       assert.strictEqual(updateCount, 1);
     } finally {
