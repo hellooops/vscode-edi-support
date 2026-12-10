@@ -196,7 +196,9 @@ export abstract class EdiParserBase {
       } else if (isComponentElementSeparator) {
         subElementIndex++;
         subElement = this.createComponentElement(segment, i, componentElementSeparator, elementDesignator, elementIndex, subElementIndex);
-        this.addComponentElement(element!, subElement);
+        if (element) {
+          this.addComponentElement(element, subElement);
+        }
       }
     }
 

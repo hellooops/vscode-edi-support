@@ -163,6 +163,31 @@ suite("edi-parser edifact parser", () => {
     assert.strictEqual(segment.elements[1].components![4].value, "EAN008");
   });
 
+  test("should not throw on incomplete or non-composite UNH segments", async () => {
+    const cases = [
+      { unh: "UNH+003+ORDERS'", expectedId: "003" },
+      { unh: "UNH+003'", expectedId: "003" },
+      { unh: "UNH'", expectedId: undefined },
+    ] as const;
+
+    for (const { unh, expectedId } of cases) {
+      const document = await parseEdifact(
+        createGroupedEdifactDocument().replace("UNH+001+ORDERS:D:96A:UN'", unh),
+      );
+      const transactionSet = document!.interchanges[0].functionalGroups[0].transactionSets[0];
+      const segments = document!.getSegments(true);
+      const unhSegment = segments.find((segment) => segment.id === "UNH")!;
+      const bgmSegment = segments.find((segment) => segment.id === "BGM")!;
+
+      assert.deepStrictEqual(segments.map((segment) => segment.id), ["UNA", "UNB", "UNG", "UNH", "BGM", "UNT", "UNE", "UNZ"]);
+      assert.strictEqual(transactionSet.meta.id, expectedId);
+      assert.strictEqual(transactionSet.meta.version, undefined);
+      assert.strictEqual(transactionSet.meta.release, undefined);
+      assert.strictEqual(unhSegment.segmentStr, unh);
+      assert.strictEqual(bgmSegment.elements[1].value, "PO1");
+    }
+  });
+
   test("should preserve EDIFACT comments and formatting when parsed directly", async () => {
     const text = [
       "// lead",
@@ -417,6 +442,18 @@ suite("edi-parser edifact parser", () => {
     assert.ok(Array.isArray(document!.getErrors()));
     assert.ok(document!.toString().includes("UNZ+1+0001'"));
     assert.ok(document!.toString().includes("UNZ+9+000002'"));
+  });
+
+  test("should not throw on a segment with a component separator before any data element separator", async () => {
+    const document = await parseEdifact("BGM+220+PO1'\nSEG:FOO'\nDTM+137:20240101:102'");
+    const segments = document.getSegments(true);
+    const segSegment = segments.find((segment) => segment.id === "SEG")!;
+
+    assert.deepStrictEqual(segments.map((segment) => segment.id), ["BGM", "SEG", "DTM"]);
+    assert.strictEqual(segSegment.segmentStr, "SEG:FOO'");
+    assert.strictEqual(segSegment.elements.length, 0);
+    assert.strictEqual(segments[0].elements[1].value, "PO1");
+    assert.strictEqual(segments[2].elements[0].value, "137:20240101:102");
   });
 });
 

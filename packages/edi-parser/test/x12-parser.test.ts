@@ -441,6 +441,18 @@ suite("edi-parser x12 parser", () => {
     assert.ok(document!.toString().includes("IEA*1*000000001~"));
     assert.ok(document!.toString().includes("IEA*9*000000002~"));
   });
+
+  test("should not throw on a segment with a component separator before any data element separator", async () => {
+    const document = await parseX12("N1*BT*ACME~SEG:FOO~N2*SECOND~");
+    const segments = document.getSegments(true);
+    const segSegment = segments.find((segment) => segment.id === "SEG")!;
+
+    assert.deepStrictEqual(segments.map((segment) => segment.id), ["N1", "SEG", "N2"]);
+    assert.strictEqual(segSegment.segmentStr, "SEG:FOO~");
+    assert.strictEqual(segSegment.elements.length, 0);
+    assert.strictEqual(segments[0].elements[1].value, "ACME");
+    assert.strictEqual(segments[2].elements[0].value, "SECOND");
+  });
 });
 
 function normalizeCommentContent(comment: { content: string }): string {

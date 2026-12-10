@@ -150,7 +150,8 @@ export class EdifactParser extends EdiParserBase {
     }
 
     if (transactionSetSegment && transactionSetSegment.elements.length > 1) {
-      const eles = transactionSetSegment.elements[1].components!;
+      const eles = transactionSetSegment.elements[1]?.components;
+      if (!eles) return meta;
       if (eles.length > 0) {
         meta.version = eles[0].value;
         meta.messageInfo = getMessageInfo(meta.version);
