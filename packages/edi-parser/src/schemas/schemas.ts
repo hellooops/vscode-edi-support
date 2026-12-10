@@ -40,13 +40,15 @@ export class EdiReleaseSchema {
 
   public release: string;
   public qualifiers: Record<string, EdiQualifier[]>;
+  private qualifierMap: Map<string, Map<string, EdiQualifier>> = new Map();
   public segments: Record<string, EdiReleaseSchemaSegment>;
   constructor (raw: RawReleaseSchema) {
     this._rawSchema = raw;
     this.release = raw.Release;
-    this.qualifiers = {};
+    // Null-prototype record so group names like "toString"/"__proto__" cannot collide with Object.prototype.
+    this.qualifiers = Object.create(null) as Record<string, EdiQualifier[]>;
     if (raw.Qualifiers) {
-      for (let qualifierName in raw.Qualifiers) {
+      for (const qualifierName of Object.keys(raw.Qualifiers)) {
         const qualifier = raw.Qualifiers[qualifierName];
         Object.keys(qualifier).forEach(qualifierKey => {
           this.addQualifier(qualifierName, qualifierKey, qualifier[qualifierKey]);
@@ -66,11 +68,30 @@ export class EdiReleaseSchema {
   }
 
   public addQualifier(name: string, value: string, desc: string) {
-    if (!this.qualifiers[name]) {
+    if (!Object.prototype.hasOwnProperty.call(this.qualifiers, name)) {
       this.qualifiers[name] = [];
     }
 
-    this.qualifiers[name].push(new EdiQualifier(value, desc));
+    const qualifier = new EdiQualifier(value, desc);
+    this.qualifiers[name].push(qualifier);
+
+    let byValue = this.qualifierMap.get(name);
+    if (!byValue) {
+      byValue = new Map<string, EdiQualifier>();
+      this.qualifierMap.set(name, byValue);
+    }
+    // First entry wins, matching the previous Array.find semantics for duplicate codes.
+    if (!byValue.has(value)) {
+      byValue.set(value, qualifier);
+    }
+  }
+
+  public getQualifier(name: string, value: string): EdiQualifier | undefined {
+    return this.qualifierMap.get(name)?.get(value);
+  }
+
+  public hasQualifierGroup(name: string): boolean {
+    return Object.prototype.hasOwnProperty.call(this.qualifiers, name);
   }
 
   public clone() {
@@ -113,20 +134,21 @@ export class EdiReleaseSchemaElement {
   }
 
   public getCodes() : EdiQualifier[] | null {
-    if (!this.qualifierRef || !this._schema?.qualifiers[this.qualifierRef]) {
+    const schema = this._schema;
+    if (!this.qualifierRef || !schema?.qualifiers || !Object.prototype.hasOwnProperty.call(schema.qualifiers, this.qualifierRef)) {
       return null;
     }
 
-    return this._schema.qualifiers[this.qualifierRef];
+    return schema.qualifiers[this.qualifierRef];
   }
 
   public getCodeByValue(value: string): EdiQualifier {
-    const codes = this.getCodes();
-    if (!codes) {
+    const schema = this._schema;
+    if (!this.qualifierRef || !schema?.qualifiers || !Object.prototype.hasOwnProperty.call(schema.qualifiers, this.qualifierRef)) {
       return new EdiQualifier(value, `No codes found for ${this.id}`);
     }
 
-    const code = codes.find(c => c.value === value);
+    const code = schema.getQualifier(this.qualifierRef, value);
     if (!code) {
       return new EdiQualifier(value, `No code found for ${value}`);
     }
@@ -135,31 +157,21 @@ export class EdiReleaseSchemaElement {
   }
 
   public getCodeOrNullByValue(value: string): EdiQualifier | null {
-    const codes = this.getCodes();
-    if (!codes) {
+    const schema = this._schema;
+    if (!this.qualifierRef || !schema?.qualifiers || !Object.prototype.hasOwnProperty.call(schema.qualifiers, this.qualifierRef)) {
       return null;
     }
 
-    const code = codes.find(c => c.value === value);
-    if (!code) {
-      return null;
-    }
-
-    return code;
+    return schema.getQualifier(this.qualifierRef, value) ?? null;
   }
 
   public getQualifierDesc(code: string) : string | null {
-    const codes = this.getCodes();
-    if (!codes) {
+    const schema = this._schema;
+    if (!this.qualifierRef || !schema?.qualifiers || !Object.prototype.hasOwnProperty.call(schema.qualifiers, this.qualifierRef)) {
       return null;
     }
 
-    const qualifier = codes.find(c => c.value === code);
-    if (!qualifier) {
-      return null;
-    }
-
-    return qualifier.desc;
+    return schema.getQualifier(this.qualifierRef, code)?.desc ?? null;
   }
 }
 
