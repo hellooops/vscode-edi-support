@@ -35,6 +35,76 @@ suite("EDI Preview Webview Test Suite", () => {
     assert.ok(html.includes("\\u003cST>"));
   });
 
+  test("WebviewProvider should set a strict CSP with a matching script nonce and generate distinct nonces", () => {
+    const originalCreateWebviewPanel = vscode.window.createWebviewPanel;
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const cspSource = "https://test.csp-source";
+    const panels: vscode.WebviewPanel[] = [];
+
+    vscode.window.createWebviewPanel = (() => {
+      const panel = {
+        webview: {
+          html: "",
+          cspSource,
+          asWebviewUri: (uri: vscode.Uri) => uri,
+          postMessage: async () => true,
+          onDidReceiveMessage: () => new vscode.Disposable(() => {}),
+        },
+        onDidDispose: () => new vscode.Disposable(() => {}),
+      } as unknown as vscode.WebviewPanel;
+      panels.push(panel);
+      return panel;
+    }) as typeof vscode.window.createWebviewPanel;
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: undefined,
+      ediType: EdiType.X12,
+    });
+
+    const extractCspNonce = (html: string) => {
+      const contentMatch = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)" \/>/);
+      assert.ok(contentMatch, "webview HTML should contain a Content-Security-Policy meta tag");
+      const content = contentMatch![1];
+      assert.ok(content.startsWith("default-src 'none';"), `CSP should start with default-src 'none': ${content}`);
+      assert.ok(content.includes(`style-src ${cspSource} 'unsafe-inline';`), `CSP should allow styles from cspSource: ${content}`);
+      assert.ok(content.includes(`img-src ${cspSource} data:;`), `CSP should allow images from cspSource and data: ${content}`);
+      assert.ok(content.includes(`font-src ${cspSource} data:;`), `CSP should allow fonts from cspSource and data: ${content}`);
+      const nonceMatch = content.match(/script-src 'nonce-([0-9a-f]+)'/);
+      assert.ok(nonceMatch, `CSP script-src should contain a nonce: ${content}`);
+      assert.ok(content.includes(`script-src 'nonce-${nonceMatch![1]}' ${cspSource};`), `CSP script-src should allow cspSource: ${content}`);
+      return nonceMatch![1];
+    };
+
+    try {
+      const extensionContext = {
+        extensionPath: "D:\\Dev\\vscode-edi-support",
+        subscriptions: [] as vscode.Disposable[],
+      } as unknown as vscode.ExtensionContext;
+      const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+      const firstPanel = new WebviewProvider("test.x12", extensionContext).create(document);
+      const secondPanel = new WebviewProvider("test.x12", extensionContext).create(document);
+
+      assert.strictEqual(panels.length, 2);
+      const firstHtml = firstPanel.webview.html;
+      const secondHtml = secondPanel.webview.html;
+      const firstNonce = extractCspNonce(firstHtml);
+      const secondNonce = extractCspNonce(secondHtml);
+      assert.strictEqual(firstNonce.length, 32);
+      assert.strictEqual(secondNonce.length, 32);
+      assert.notStrictEqual(firstNonce, secondNonce);
+
+      const inlineScriptMatch = firstHtml.match(/<script nonce="([0-9a-f]+)">\s*const vscode = acquireVsCodeApi\(\);/);
+      assert.ok(inlineScriptMatch, "inline acquireVsCodeApi() script should carry the CSP nonce");
+      assert.strictEqual(inlineScriptMatch![1], firstNonce);
+      const secondInlineScriptMatch = secondHtml.match(/<script nonce="([0-9a-f]+)">\s*const vscode = acquireVsCodeApi\(\);/);
+      assert.ok(secondInlineScriptMatch, "second inline acquireVsCodeApi() script should carry the CSP nonce");
+      assert.strictEqual(secondInlineScriptMatch![1], secondNonce);
+      assert.ok(firstHtml.includes(`<script type="module" crossorigin nonce="${firstNonce}" src="`), "module script should carry the same nonce");
+    } finally {
+      vscode.window.createWebviewPanel = originalCreateWebviewPanel;
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+    }
+  });
+
   test("Preview events should only register once", () => {
     const originalOnDidChangeTextDocument = vscode.workspace.onDidChangeTextDocument;
     const originalOnDidChangeTextEditorSelection = vscode.window.onDidChangeTextEditorSelection;

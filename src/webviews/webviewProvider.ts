@@ -1,11 +1,16 @@
 import * as vscode from "vscode";
 import * as constants from "../constants";
+import * as crypto from "crypto";
 import * as path from "path";
 import * as fs from "fs/promises";
 import { EdiUtils } from "../utils/ediUtils";
 import { EdiDocument } from "edi-parser";
 import { buildPreviewDocument, IPreviewEdiDocument } from "./previewDocument";
 import { getElementNodeKey, getSegmentNodeKey } from "./previewNodeKeys";
+
+export function createNonce() {
+  return crypto.randomBytes(16).toString("hex");
+}
 
 export function buildExportHtml(previewDocument: IPreviewEdiDocument, stylesheet: string, script: string) {
   const previewData = JSON.stringify(previewDocument).replace(/</g, "\\u003c");
@@ -74,17 +79,20 @@ export default class WebviewProvider {
         )
       )
     );
+    const nonce = createNonce();
+    const cspSource = panel.webview.cspSource ?? "";
     const html = `<!DOCTYPE html>
   <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}' ${cspSource}; img-src ${cspSource} data:; font-src ${cspSource} data:;" />
     <link rel="icon" href="/favicon.ico" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>EDI Preview</title>
-    <script>
+    <script nonce="${nonce}">
       const vscode = acquireVsCodeApi();
     </script>
-    <script type="module" crossorigin src="${dependencyList[0]}"></script>
+    <script type="module" crossorigin nonce="${nonce}" src="${dependencyList[0]}"></script>
     <link rel="stylesheet" href="${dependencyList[1]}">
   </head>
   <body>
