@@ -115,7 +115,14 @@ export abstract class EdiParserBase {
     const releaseCharacter = this.escapeCharRegex(this.getMessageSeparators().releaseCharacter!);
     let regexPattern: string;
     if (releaseCharacter) {
-      regexPattern = `\\b([\\s\\S]*?)((?<!${releaseCharacter})(${separater}|$))`;
+      // Block the separator only when preceded by an odd-length run of release
+      // characters: an even run is escaped release chars (e.g. "??") followed
+      // by a real separator. The (?=separater) guard keeps the variable-length
+      // lookbehind from running at every index (quadratic on long release runs)
+      // and leaves the $ branch unconditional, so a trailing segment ending in
+      // an odd release run at EOF still matches with endingDelimiter "".
+      // match[2] remains exactly the ending delimiter for SegmentScanner.
+      regexPattern = `\\b([\\s\\S]*?)((?=${separater})(?<!(?:^|[^${releaseCharacter}])(?:${releaseCharacter}${releaseCharacter})*${releaseCharacter})${separater}|$)`;
     } else {
       regexPattern = `\\b([\\s\\S]*?)(${separater}|$)`;
     }
@@ -296,11 +303,17 @@ export abstract class EdiParserBase {
 
   private static isCharWithoutEscape(str: string, i: number, char: string, escapeChar: string): boolean {
     if (i < 0 || i >= str.length) return false;
+    if (str[i] !== char) return false;
     if (i === 0 || !escapeChar) {
-      return str[i] === char;
+      return true;
     }
 
-    return str[i] === char && str[i - 1] !== escapeChar;
+    let escapeCount = 0;
+    for (let j = i - 1; j >= 0 && str[j] === escapeChar; j--) {
+      escapeCount++;
+    }
+
+    return escapeCount % 2 === 0;
   }
 
   protected abstract getCustomSegmentSchemaBuilder(segmentId: string): ((segment: EdiSegment, segmentStr: string) => Promise<void>) | undefined;

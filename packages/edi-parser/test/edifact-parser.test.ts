@@ -203,6 +203,117 @@ suite("edi-parser edifact parser", () => {
     assert.strictEqual(bgmSegment.isInvalidSegment, true);
     assert.strictEqual(bgmSegment.ediReleaseSchemaSegment, undefined);
   });
+
+  test("should keep a single release character escaped separator inside the same element", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO?+WORLD+NEXT'");
+    const segment = document.getSegments(true)[0];
+
+    assert.strictEqual(segment.id, "FTX");
+    assert.strictEqual(segment.elements.length, 5);
+    assert.strictEqual(segment.elements[3].value, "HELLO?+WORLD");
+    assert.strictEqual(segment.elements[4].value, "NEXT");
+  });
+
+  test("should treat plus after an escaped release character as a data element separator", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO??+NEXT'");
+    const segment = document.getSegments(true)[0];
+
+    assert.strictEqual(segment.elements.length, 5);
+    assert.strictEqual(segment.elements[3].value, "HELLO??");
+    assert.strictEqual(segment.elements[4].value, "NEXT");
+  });
+
+  test("should keep plus after a literal release character and an escaped separator in the same element", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO???+WORLD'");
+    const segment = document.getSegments(true)[0];
+
+    assert.strictEqual(segment.elements.length, 4);
+    assert.strictEqual(segment.elements[3].value, "HELLO???+WORLD");
+  });
+
+  test("should treat colon after an escaped release character as a component separator", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO??:COMP'");
+    const segment = document.getSegments(true)[0];
+
+    assert.strictEqual(segment.elements.length, 4);
+    assert.strictEqual(segment.elements[3].value, "HELLO??:COMP");
+    assert.deepStrictEqual(
+      segment.elements[3].components!.map((component) => component.value),
+      ["HELLO??", "COMP"],
+    );
+  });
+
+  test("should treat segment terminator after an escaped release character as the ending delimiter", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO??'DTM+137:20240101:102'");
+    const segments = document.getSegments(true);
+
+    assert.deepStrictEqual(segments.map((segment) => segment.id), ["FTX", "DTM"]);
+    assert.strictEqual(segments[0].endingDelimiter, "'");
+    assert.strictEqual(segments[0].segmentStr, "FTX+AAA+++HELLO??'");
+    assert.strictEqual(segments[0].elements[3].value, "HELLO??");
+    assert.strictEqual(segments[1].elements[0].value, "137:20240101:102");
+  });
+
+  test("should keep an escaped segment terminator inside the same segment", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO?'WORLD+NEXT'");
+    const segments = document.getSegments(true);
+
+    assert.strictEqual(segments.length, 1);
+    assert.strictEqual(segments[0].elements.length, 5);
+    assert.strictEqual(segments[0].elements[3].value, "HELLO?'WORLD");
+    assert.strictEqual(segments[0].elements[4].value, "NEXT");
+  });
+
+  test("should keep trailing segments ending in odd release characters at EOF without a terminator", async () => {
+    for (const [text, expectedValue] of [
+      ["FTX+AAA+HELLO?", "HELLO?"],
+      ["FTX+AAA+HELLO???", "HELLO???"],
+    ] as const) {
+      const document = await parseEdifact(text);
+      const segments = document.getSegments(true);
+
+      assert.strictEqual(segments.length, 1);
+      assert.strictEqual(segments[0].id, "FTX");
+      assert.strictEqual(segments[0].endingDelimiter, "");
+      assert.strictEqual(segments[0].elements[1].value, expectedValue);
+      assert.strictEqual(document.toString(), text);
+    }
+  });
+
+  test("should keep colon after three release characters inside the same component", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO???:COMP'");
+    const segment = document.getSegments(true)[0];
+
+    assert.strictEqual(segment.elements.length, 4);
+    assert.strictEqual(segment.elements[3].value, "HELLO???:COMP");
+    assert.strictEqual(segment.elements[3].components, undefined);
+  });
+
+  test("should not end a segment at a terminator after three release characters", async () => {
+    const document = await parseEdifact("FTX+AAA+++HELLO???'DTM+1'");
+    const segments = document.getSegments(true);
+
+    assert.deepStrictEqual(segments.map((segment) => segment.id), ["FTX"]);
+    assert.strictEqual(segments[0].endingDelimiter, "'");
+    assert.strictEqual(segments[0].elements.length, 5);
+    assert.strictEqual(segments[0].elements[3].value, "HELLO???'DTM");
+    assert.strictEqual(segments[0].elements[4].value, "1");
+  });
+
+  test("should handle release characters immediately after a data element separator", async () => {
+    const escapedDocument = await parseEdifact("FTX+??+NEXT'");
+    const escapedSegment = escapedDocument.getSegments(true)[0];
+
+    assert.strictEqual(escapedSegment.elements.length, 2);
+    assert.strictEqual(escapedSegment.elements[0].value, "??");
+    assert.strictEqual(escapedSegment.elements[1].value, "NEXT");
+
+    const escapedPlusDocument = await parseEdifact("FTX+?+NEXT'");
+    const escapedPlusSegment = escapedPlusDocument.getSegments(true)[0];
+
+    assert.strictEqual(escapedPlusSegment.elements.length, 1);
+    assert.strictEqual(escapedPlusSegment.elements[0].value, "?+NEXT");
+  });
 });
 
 async function parseEdifact(text: string, options: ConstructorParameters<typeof EdifactParser>[1] = {}) {
