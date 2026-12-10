@@ -6,6 +6,8 @@ import { StringBuilder } from "../utils/utils";
 import { EdiDecorationsProviderBase } from "./ediDecorationsProviderBase";
 
 export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase {
+  private refreshGeneration = 0;
+
   decorationType: vscode.TextEditorDecorationType = vscode.window.createTextEditorDecorationType({
     rangeBehavior: vscode.DecorationRangeBehavior.OpenOpen,
     after: {
@@ -15,7 +17,13 @@ export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase 
     }
   });
 
+  override dispose(): void {
+    this.refreshGeneration++;
+    super.dispose();
+  }
+
   async refreshDecorations(document: vscode.TextDocument, startOffset: number, editor?: vscode.TextEditor): Promise<void> {
+    const generation = ++this.refreshGeneration;
     if (this.isDisposed) {
       return;
     }
@@ -44,7 +52,7 @@ export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase 
     const documentVersion = document.version;
     const ediDocument = await EdiUtils.getParsedEdiDocument(document);
     const activeTextEditor = vscode.window.activeTextEditor;
-    if (this.isDisposed || document.isClosed || document.version !== documentVersion ||
+    if (this.isDisposed || this.refreshGeneration !== generation || document.isClosed || document.version !== documentVersion ||
       (editor && editor.document !== document) ||
       (!editor && activeTextEditor && activeTextEditor.document !== document)) {
       return;
@@ -110,12 +118,15 @@ export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase 
         }
 
         if (!EdiUtils.isDocumentSupported(textEditor.document)) {
+          this.refreshGeneration++;
           this.clearDecorations(textEditor);
           return;
         }
 
         const selection = e.selections?.[0];
         if (!selection) {
+          this.refreshGeneration++;
+          this.clearDecorations(textEditor);
           return;
         }
 
@@ -127,6 +138,44 @@ export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase 
         }
 
         await this.refreshDecorations(textEditor.document, startOffset, textEditor).catch(() => undefined);
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (this.isDisposed || !e.affectsConfiguration(constants.configuration.ediSupport)) {
+          return;
+        }
+
+        const enableTrailingAnnotations = !!vscode.workspace.getConfiguration(constants.configuration.ediSupport).get(constants.configuration.enableTrailingAnnotations);
+        if (!enableTrailingAnnotations) {
+          this.refreshGeneration++;
+          const visibleTextEditors = vscode.window.visibleTextEditors ?? [];
+          if (visibleTextEditors.length > 0) {
+            for (const visibleEditor of visibleTextEditors) {
+              this.clearDecorations(visibleEditor);
+            }
+          } else if (vscode.window.activeTextEditor) {
+            this.clearDecorations(vscode.window.activeTextEditor);
+          }
+          return;
+        }
+
+        const activeEditor = vscode.window.activeTextEditor;
+        if (!activeEditor?.document || activeEditor.document.isClosed || !EdiUtils.isDocumentSupported(activeEditor.document)) {
+          return;
+        }
+
+        const selection = activeEditor.selections?.[0];
+        if (!selection) {
+          return;
+        }
+
+        let startOffset: number;
+        try {
+          startOffset = activeEditor.document.offsetAt(selection.start);
+        } catch {
+          return;
+        }
+
+        void this.refreshDecorations(activeEditor.document, startOffset, activeEditor).catch(() => undefined);
       }),
       {
         dispose: () => {

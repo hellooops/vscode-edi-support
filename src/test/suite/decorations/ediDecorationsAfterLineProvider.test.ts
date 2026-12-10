@@ -18,10 +18,13 @@ suite("EdiDecorationsAfterLineProvider Test Suite", () => {
   let originalIsOnlySegmentInLine: typeof EdiUtils.isOnlySegmentInLine;
   let originalGetSegmentRange: typeof EdiUtils.getSegmentRange;
   let originalOnDidChangeTextEditorSelection: typeof vscode.window.onDidChangeTextEditorSelection;
+  let originalVisibleTextEditors: typeof vscode.window.visibleTextEditors;
+  let originalOnDidChangeConfiguration: typeof vscode.workspace.onDidChangeConfiguration;
 
   setup(() => {
     provider = new EdiDecorationsAfterLineProvider();
     originalActiveTextEditor = vscode.window.activeTextEditor;
+    originalVisibleTextEditors = vscode.window.visibleTextEditors;
     originalGetConfiguration = vscode.workspace.getConfiguration;
     originalGetEdiParser = EdiUtils.getEdiParser;
     originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
@@ -30,12 +33,17 @@ suite("EdiDecorationsAfterLineProvider Test Suite", () => {
     originalIsOnlySegmentInLine = EdiUtils.isOnlySegmentInLine;
     originalGetSegmentRange = EdiUtils.getSegmentRange;
     originalOnDidChangeTextEditorSelection = vscode.window.onDidChangeTextEditorSelection;
+    originalOnDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration;
   });
 
   teardown(() => {
     provider.dispose();
     Object.defineProperty(vscode.window, "activeTextEditor", {
       value: originalActiveTextEditor,
+      configurable: true,
+    });
+    Object.defineProperty(vscode.window, "visibleTextEditors", {
+      value: originalVisibleTextEditors,
       configurable: true,
     });
     vscode.workspace.getConfiguration = originalGetConfiguration;
@@ -46,6 +54,7 @@ suite("EdiDecorationsAfterLineProvider Test Suite", () => {
     (EdiUtils as any).isOnlySegmentInLine = originalIsOnlySegmentInLine;
     (EdiUtils as any).getSegmentRange = originalGetSegmentRange;
     (vscode.window as any).onDidChangeTextEditorSelection = originalOnDidChangeTextEditorSelection;
+    (vscode.workspace as any).onDidChangeConfiguration = originalOnDidChangeConfiguration;
   });
 
   test("Should clear decorations when trailing annotations are disabled", async () => {
@@ -204,7 +213,7 @@ suite("EdiDecorationsAfterLineProvider Test Suite", () => {
     };
 
     const disposables = provider.registerDecorations();
-    assert.strictEqual(disposables.length, 2);
+    assert.strictEqual(disposables.length, 3);
     assert.ok(selectionListener);
 
     await selectionListener!({
@@ -235,7 +244,7 @@ suite("EdiDecorationsAfterLineProvider Test Suite", () => {
     (vscode.window as any).onDidChangeTextEditorSelection = () => ({ dispose: () => {} });
 
     const disposables = provider.registerDecorations();
-    assert.strictEqual(disposables.length, 2);
+    assert.strictEqual(disposables.length, 3);
 
     disposables.forEach(disposable => disposable.dispose());
     assert.strictEqual(decorationTypeDisposeCalls, 1);
@@ -529,6 +538,384 @@ suite("EdiDecorationsAfterLineProvider Test Suite", () => {
       process.removeListener("unhandledRejection", onUnhandledRejection);
     }
   });
+
+  test("Should not let an earlier in-flight refresh overwrite a newer refresh on the same document version", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const editor = createMockEditor(document);
+    const segment = new EdiSegment("BEG", 0, 6, 7, "~");
+    segment.ediReleaseSchemaSegment = { desc: "Beginning Segment" } as any;
+    const expectedRange = new vscode.Range(0, 0, 0, 7);
+    let resolveParse!: (value: { getSegments: () => EdiSegment[] }) => void;
+    const parsePromise = new Promise<{ getSegments: () => EdiSegment[] }>((resolve) => {
+      resolveParse = resolve;
+    });
+
+    setActiveTextEditor(editor);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: true,
+    });
+    (EdiUtils as any).getEdiParser = () => ({ parser: {} });
+    (EdiUtils as any).getParsedEdiDocument = () => parsePromise;
+    (EdiUtils as any).getSegmentOrElementByPosition = () => ({ segment });
+    (EdiUtils as any).isOnlySegmentInLine = () => true;
+    (EdiUtils as any).getSegmentRange = () => expectedRange;
+
+    const firstRefresh = provider.refreshDecorations(document, 0, editor);
+    const secondRefresh = provider.refreshDecorations(document, 0, editor);
+    resolveParse({ getSegments: () => [segment] });
+    await Promise.all([firstRefresh, secondRefresh]);
+
+    assert.strictEqual(document.version, 1);
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, [
+      {
+        renderOptions: {
+          after: {
+            contentText: "BEG: Beginning Segment",
+          },
+        },
+        range: expectedRange,
+      },
+    ]);
+  });
+
+  test("Should not let an in-flight refresh overwrite decorations cleared by a newer empty selection on the same version", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const editor = createMockEditor(document);
+    const segment = new EdiSegment("BEG", 0, 6, 7, "~");
+    let selectionListener: ((event: vscode.TextEditorSelectionChangeEvent) => Promise<void>) | undefined;
+    let resolveParse!: (value: { getSegments: () => EdiSegment[] }) => void;
+    const parsePromise = new Promise<{ getSegments: () => EdiSegment[] }>((resolve) => {
+      resolveParse = resolve;
+    });
+
+    setActiveTextEditor(editor);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: true,
+    });
+    (EdiUtils as any).getEdiParser = () => ({ parser: {} });
+    (EdiUtils as any).getParsedEdiDocument = () => parsePromise;
+    (EdiUtils as any).getSegmentOrElementByPosition = () => ({ segment });
+    (EdiUtils as any).isOnlySegmentInLine = () => true;
+    (EdiUtils as any).getSegmentRange = () => new vscode.Range(0, 0, 0, 7);
+    (vscode.window as any).onDidChangeTextEditorSelection = (listener: (event: vscode.TextEditorSelectionChangeEvent) => Promise<void>) => {
+      selectionListener = listener;
+      return { dispose: () => {} };
+    };
+    (vscode.workspace as any).onDidChangeConfiguration = () => ({ dispose: () => {} });
+
+    const disposables = provider.registerDecorations();
+    assert.ok(selectionListener);
+    const inFlightRefresh = provider.refreshDecorations(document, 0, editor);
+
+    await selectionListener!({
+      textEditor: editor,
+      selections: [],
+      kind: undefined,
+    } as vscode.TextEditorSelectionChangeEvent);
+
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, []);
+
+    resolveParse({ getSegments: () => [segment] });
+    await inFlightRefresh;
+
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, []);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should not let an in-flight refresh overwrite decorations after a newer unsupported selection on the same version", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const editor = createMockEditor(document);
+    const unsupportedEditor = createMockEditor(EdiMockFactory.createMockDocument("hello world", "plaintext"));
+    const segment = new EdiSegment("BEG", 0, 6, 7, "~");
+    let selectionListener: ((event: vscode.TextEditorSelectionChangeEvent) => Promise<void>) | undefined;
+    let resolveParse!: (value: { getSegments: () => EdiSegment[] }) => void;
+    const parsePromise = new Promise<{ getSegments: () => EdiSegment[] }>((resolve) => {
+      resolveParse = resolve;
+    });
+
+    setActiveTextEditor(editor);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: true,
+    });
+    (EdiUtils as any).getEdiParser = () => ({ parser: {} });
+    (EdiUtils as any).getParsedEdiDocument = () => parsePromise;
+    (EdiUtils as any).getSegmentOrElementByPosition = () => ({ segment });
+    (EdiUtils as any).isOnlySegmentInLine = () => true;
+    (EdiUtils as any).getSegmentRange = () => new vscode.Range(0, 0, 0, 7);
+    (vscode.window as any).onDidChangeTextEditorSelection = (listener: (event: vscode.TextEditorSelectionChangeEvent) => Promise<void>) => {
+      selectionListener = listener;
+      return { dispose: () => {} };
+    };
+    (vscode.workspace as any).onDidChangeConfiguration = () => ({ dispose: () => {} });
+
+    const disposables = provider.registerDecorations();
+    assert.ok(selectionListener);
+    const inFlightRefresh = provider.refreshDecorations(document, 0, editor);
+
+    await selectionListener!({
+      textEditor: unsupportedEditor,
+      selections: [new vscode.Selection(0, 0, 0, 0)],
+      kind: undefined,
+    } as vscode.TextEditorSelectionChangeEvent);
+
+    assert.strictEqual(unsupportedEditor.decorationCalls.length, 1);
+    assert.deepStrictEqual(unsupportedEditor.decorationCalls[0].decorations, []);
+
+    resolveParse({ getSegments: () => [segment] });
+    await inFlightRefresh;
+
+    assert.strictEqual(editor.decorationCalls.length, 0);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should clear decorations on visible editors and cancel an in-flight refresh when trailing annotations are disabled via configuration", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const otherDocument = EdiMockFactory.createMockDocument("NTE~", "x12");
+    const editor = createMockEditor(document);
+    const otherEditor = createMockEditor(otherDocument);
+    const segment = new EdiSegment("BEG", 0, 6, 7, "~");
+    let enableTrailingAnnotations = true;
+    let configurationListener: ((event: vscode.ConfigurationChangeEvent) => void) | undefined;
+    let resolveParse!: (value: { getSegments: () => EdiSegment[] }) => void;
+    const parsePromise = new Promise<{ getSegments: () => EdiSegment[] }>((resolve) => {
+      resolveParse = resolve;
+    });
+    const affectsConfigurationArgs: string[] = [];
+
+    setActiveTextEditor(editor);
+    setVisibleTextEditors([editor, otherEditor]);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: enableTrailingAnnotations,
+    });
+    (EdiUtils as any).getEdiParser = () => ({ parser: {} });
+    (EdiUtils as any).getParsedEdiDocument = () => parsePromise;
+    (EdiUtils as any).getSegmentOrElementByPosition = () => ({ segment });
+    (EdiUtils as any).isOnlySegmentInLine = () => true;
+    (EdiUtils as any).getSegmentRange = () => new vscode.Range(0, 0, 0, 7);
+    (vscode.window as any).onDidChangeTextEditorSelection = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return { dispose: () => {} };
+    };
+
+    const disposables = provider.registerDecorations();
+    assert.ok(configurationListener);
+    const inFlightRefresh = provider.refreshDecorations(document, 0, editor);
+
+    enableTrailingAnnotations = false;
+    configurationListener!({
+      affectsConfiguration: (section: string) => {
+        affectsConfigurationArgs.push(section);
+        return section === constants.configuration.ediSupport;
+      },
+    } as vscode.ConfigurationChangeEvent);
+
+    assert.deepStrictEqual(affectsConfigurationArgs, [constants.configuration.ediSupport]);
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, []);
+    assert.strictEqual(otherEditor.decorationCalls.length, 1);
+    assert.deepStrictEqual(otherEditor.decorationCalls[0].decorations, []);
+
+    resolveParse({ getSegments: () => [segment] });
+    await inFlightRefresh;
+
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.strictEqual(otherEditor.decorationCalls.length, 1);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should clear the active editor when trailing annotations are disabled via configuration and no editors are visible", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const editor = createMockEditor(document);
+    let configurationListener: ((event: vscode.ConfigurationChangeEvent) => void) | undefined;
+    let refreshCalls = 0;
+
+    setActiveTextEditor(editor);
+    setVisibleTextEditors([]);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: false,
+    });
+    (vscode.window as any).onDidChangeTextEditorSelection = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return { dispose: () => {} };
+    };
+    provider.refreshDecorations = async (_document: vscode.TextDocument, _startOffset: number, _editor?: vscode.TextEditor) => {
+      refreshCalls++;
+    };
+
+    const disposables = provider.registerDecorations();
+    assert.ok(configurationListener);
+    configurationListener!(ediSupportConfigurationEvent());
+
+    assert.strictEqual(refreshCalls, 0);
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, []);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should refresh the active editor when trailing annotations are enabled via configuration", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const editor = createMockEditor(document);
+    editor.selections = [new vscode.Selection(0, 4, 0, 4)];
+    let configurationListener: ((event: vscode.ConfigurationChangeEvent) => void) | undefined;
+    const refreshed: Array<{ document: vscode.TextDocument; startOffset: number; editor?: vscode.TextEditor }> = [];
+
+    setActiveTextEditor(editor);
+    setVisibleTextEditors([editor]);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: true,
+    });
+    (vscode.window as any).onDidChangeTextEditorSelection = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return { dispose: () => {} };
+    };
+    provider.refreshDecorations = async (currentDocument: vscode.TextDocument, startOffset: number, currentEditor?: vscode.TextEditor) => {
+      refreshed.push({ document: currentDocument, startOffset, editor: currentEditor });
+    };
+
+    const disposables = provider.registerDecorations();
+    assert.ok(configurationListener);
+    configurationListener!(ediSupportConfigurationEvent());
+    await sleep(10);
+
+    assert.deepStrictEqual(refreshed, [{ document, startOffset: 4, editor }]);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should not refresh on configuration enable when the active editor is unsupported, has no selection, or is missing", async () => {
+    const unsupportedEditor = createMockEditor(EdiMockFactory.createMockDocument("hello world", "plaintext"));
+    unsupportedEditor.selections = [new vscode.Selection(0, 0, 0, 0)];
+    const supportedEditor = createMockEditor(EdiMockFactory.createMockDocument("BEG*00~", "x12"));
+    supportedEditor.selections = [];
+    let configurationListener: ((event: vscode.ConfigurationChangeEvent) => void) | undefined;
+    let refreshCalls = 0;
+
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: true,
+    });
+    (vscode.window as any).onDidChangeTextEditorSelection = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return { dispose: () => {} };
+    };
+    provider.refreshDecorations = async (_document: vscode.TextDocument, _startOffset: number, _editor?: vscode.TextEditor) => {
+      refreshCalls++;
+    };
+
+    const disposables = provider.registerDecorations();
+    assert.ok(configurationListener);
+
+    setActiveTextEditor(unsupportedEditor);
+    configurationListener!(ediSupportConfigurationEvent());
+    setActiveTextEditor(supportedEditor);
+    configurationListener!(ediSupportConfigurationEvent());
+    setActiveTextEditor(undefined);
+    configurationListener!(ediSupportConfigurationEvent());
+    await sleep(10);
+
+    assert.strictEqual(refreshCalls, 0);
+    assert.strictEqual(unsupportedEditor.decorationCalls.length, 0);
+    assert.strictEqual(supportedEditor.decorationCalls.length, 0);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should ignore unrelated configuration changes", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const editor = createMockEditor(document);
+    editor.selections = [new vscode.Selection(0, 0, 0, 0)];
+    let configurationListener: ((event: vscode.ConfigurationChangeEvent) => void) | undefined;
+    let refreshCalls = 0;
+    const affectsConfigurationArgs: string[] = [];
+
+    setActiveTextEditor(editor);
+    setVisibleTextEditors([editor]);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: false,
+    });
+    (vscode.window as any).onDidChangeTextEditorSelection = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return { dispose: () => {} };
+    };
+    provider.refreshDecorations = async (_document: vscode.TextDocument, _startOffset: number, _editor?: vscode.TextEditor) => {
+      refreshCalls++;
+    };
+
+    const disposables = provider.registerDecorations();
+    assert.ok(configurationListener);
+    configurationListener!({
+      affectsConfiguration: (section: string) => {
+        affectsConfigurationArgs.push(section);
+        return false;
+      },
+    } as vscode.ConfigurationChangeEvent);
+    await sleep(10);
+
+    assert.deepStrictEqual(affectsConfigurationArgs, [constants.configuration.ediSupport]);
+    assert.strictEqual(refreshCalls, 0);
+    assert.strictEqual(editor.decorationCalls.length, 0);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should dispose the configuration listener when registered disposables are disposed", async () => {
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const editor = createMockEditor(document);
+    editor.selections = [new vscode.Selection(0, 0, 0, 0)];
+    let configurationListener: ((event: vscode.ConfigurationChangeEvent) => void) | undefined;
+    let configurationDisposeCalls = 0;
+    let selectionDisposeCalls = 0;
+    let refreshCalls = 0;
+
+    setActiveTextEditor(editor);
+    setVisibleTextEditors([editor]);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableTrailingAnnotations]: true,
+    });
+    (vscode.window as any).onDidChangeTextEditorSelection = () => ({
+      dispose: () => {
+        selectionDisposeCalls++;
+      },
+    });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return {
+        dispose: () => {
+          configurationDisposeCalls++;
+        },
+      };
+    };
+    provider.refreshDecorations = async (_document: vscode.TextDocument, _startOffset: number, _editor?: vscode.TextEditor) => {
+      refreshCalls++;
+    };
+
+    const disposables = provider.registerDecorations();
+    assert.strictEqual(disposables.length, 3);
+    assert.ok(configurationListener);
+
+    disposables.forEach(disposable => disposable.dispose());
+
+    assert.strictEqual(selectionDisposeCalls, 1);
+    assert.strictEqual(configurationDisposeCalls, 1);
+    const decorationCallsAfterDispose = editor.decorationCalls.length;
+
+    configurationListener!(ediSupportConfigurationEvent());
+    await sleep(10);
+
+    assert.strictEqual(refreshCalls, 0);
+    assert.strictEqual(editor.decorationCalls.length, decorationCallsAfterDispose);
+  });
 });
 
 function setActiveTextEditor(editor: vscode.TextEditor | undefined): void {
@@ -536,6 +923,19 @@ function setActiveTextEditor(editor: vscode.TextEditor | undefined): void {
     value: editor,
     configurable: true,
   });
+}
+
+function setVisibleTextEditors(editors: readonly vscode.TextEditor[]): void {
+  Object.defineProperty(vscode.window, "visibleTextEditors", {
+    value: editors,
+    configurable: true,
+  });
+}
+
+function ediSupportConfigurationEvent(): vscode.ConfigurationChangeEvent {
+  return {
+    affectsConfiguration: (section: string) => section === constants.configuration.ediSupport,
+  } as vscode.ConfigurationChangeEvent;
 }
 
 function sleep(milliseconds: number): Promise<void> {
