@@ -15,16 +15,18 @@ const TokenTypes = {
   EdiValueTypeOther: "edisupportvaluetypeother",
 };
 
-const legend = new vscode.SemanticTokensLegend(Object.values(TokenTypes));
+const legend = new vscode.SemanticTokensLegend(Array.from(new Set(Object.values(TokenTypes))));
 
 export class SemanticTokensProvider implements vscode.DocumentSemanticTokensProvider, IProvidable {
   ediType?: EdiType;
   onDidChangeSemanticTokens?: vscode.Event<void> | undefined;
   async provideDocumentSemanticTokens(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.SemanticTokens | undefined> {
+    if (token?.isCancellationRequested) return undefined;
     const { parser, ediType } = EdiUtils.getEdiParser(document);
     this.ediType = ediType;
     if (!parser) return;
     const ediDocument = await EdiUtils.getParsedEdiDocument(document);
+    if (token?.isCancellationRequested) return undefined;
     if (!ediDocument) {
       return;
     }
@@ -35,11 +37,13 @@ export class SemanticTokensProvider implements vscode.DocumentSemanticTokensProv
 
     const tokensBuilder = new vscode.SemanticTokensBuilder(legend);
     for (const segment of segments) {
+      if (token?.isCancellationRequested) return undefined;
       this.buildSegmentSemanticTokens(document, tokensBuilder, segment, ediDocument.separators);
     }
 
 
     for (const comment of ediDocument.commentsAfterDocument) {
+      if (token?.isCancellationRequested) return undefined;
       const commentRange = EdiUtils.getCommentRange(document, comment);
       tokensBuilder.push(
         commentRange,

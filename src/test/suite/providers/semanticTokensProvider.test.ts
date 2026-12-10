@@ -9,18 +9,21 @@ import { EdiMockFactory } from "../mocks/ediMockFactory";
 suite("SemanticTokensProvider Test Suite", () => {
   let provider: SemanticTokensProvider;
   let originalGetEdiParser: typeof EdiUtils.getEdiParser;
+  let originalGetParsedEdiDocument: typeof EdiUtils.getParsedEdiDocument;
   let originalRegisterDocumentSemanticTokensProvider: typeof vscode.languages.registerDocumentSemanticTokensProvider;
   let originalSemanticTokensBuilder: typeof vscode.SemanticTokensBuilder;
 
   setup(() => {
     provider = new SemanticTokensProvider();
     originalGetEdiParser = EdiUtils.getEdiParser;
+    originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
     originalRegisterDocumentSemanticTokensProvider = vscode.languages.registerDocumentSemanticTokensProvider;
     originalSemanticTokensBuilder = vscode.SemanticTokensBuilder;
   });
 
   teardown(() => {
     (EdiUtils as any).getEdiParser = originalGetEdiParser;
+    (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
     vscode.languages.registerDocumentSemanticTokensProvider = originalRegisterDocumentSemanticTokensProvider;
     (vscode as any).SemanticTokensBuilder = originalSemanticTokensBuilder;
   });
@@ -147,5 +150,90 @@ suite("SemanticTokensProvider Test Suite", () => {
 
     assert.strictEqual(result.length, 3);
     assert.deepStrictEqual(registeredLanguages, [EdiType.X12, EdiType.EDIFACT, EdiType.VDA]);
+  });
+
+  test("Should register a SemanticTokensLegend with unique token types", () => {
+    const legends: vscode.SemanticTokensLegend[] = [];
+    vscode.languages.registerDocumentSemanticTokensProvider = (
+      _selector: vscode.DocumentSelector,
+      _semanticTokensProvider: vscode.DocumentSemanticTokensProvider,
+      legend: vscode.SemanticTokensLegend,
+    ): vscode.Disposable => {
+      legends.push(legend);
+      return { dispose: () => {} };
+    };
+
+    provider.registerFunctions();
+
+    assert.strictEqual(legends.length, 3);
+    for (const legend of legends) {
+      assert.strictEqual(new Set(legend.tokenTypes).size, legend.tokenTypes.length);
+      assert.strictEqual(legend.tokenTypes.filter(tokenType => tokenType === "edisupportseparator").length, 1);
+    }
+  });
+
+  test("Should return undefined early when cancellation is already requested without calling EdiUtils", async () => {
+    let getEdiParserCalled = false;
+    let getParsedEdiDocumentCalled = false;
+    (EdiUtils as any).getEdiParser = () => {
+      getEdiParserCalled = true;
+      return { parser: {}, ediType: EdiType.X12 };
+    };
+    (EdiUtils as any).getParsedEdiDocument = async () => {
+      getParsedEdiDocumentCalled = true;
+      return undefined;
+    };
+
+    const cancelledToken = {
+      isCancellationRequested: true,
+      onCancellationRequested: { event: () => {} },
+    } as unknown as vscode.CancellationToken;
+
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const result = await provider.provideDocumentSemanticTokens(document, cancelledToken);
+
+    assert.strictEqual(result, undefined);
+    assert.strictEqual(getEdiParserCalled, false);
+    assert.strictEqual(getParsedEdiDocumentCalled, false);
+  });
+
+  test("Should return undefined when cancellation occurs while awaiting getParsedEdiDocument", async () => {
+    const token = {
+      isCancellationRequested: false,
+      onCancellationRequested: { event: () => {} },
+    };
+
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: { parse: async () => undefined },
+      ediType: EdiType.X12,
+    });
+
+    let resolveParsed!: (value: any) => void;
+    const parsedPromise = new Promise<any>(resolve => {
+      resolveParsed = resolve;
+    });
+    (EdiUtils as any).getParsedEdiDocument = () => parsedPromise;
+
+    const document = EdiMockFactory.createMockDocument("BEG*00~", "x12");
+    const resultPromise = provider.provideDocumentSemanticTokens(document, token as unknown as vscode.CancellationToken);
+
+    token.isCancellationRequested = true;
+
+    const segment = new EdiSegment("BEG", 0, 7, 8, "~");
+    segment.elements = [];
+    segment.comments = [];
+    const separators = new EdiMessageSeparators();
+    separators.segmentSeparator = "~";
+    separators.dataElementSeparator = "*";
+    separators.componentElementSeparator = ">";
+    resolveParsed({
+      separators,
+      commentsAfterDocument: [],
+      getSegments: () => [segment],
+    });
+
+    const result = await resultPromise;
+
+    assert.strictEqual(result, undefined);
   });
 });
