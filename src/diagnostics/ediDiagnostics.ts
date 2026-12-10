@@ -90,6 +90,7 @@ export class EdiDiagnosticsMgr implements IDiagnosticsable {
       if (isDisposed) {
         return;
       }
+      clearPendingTimer(document.uri.toString());
       const generationAtRefreshStart = configGeneration;
       void this.refreshDiagnostics(document, ediDiagnostics, () => isDisposed || configGeneration !== generationAtRefreshStart).catch(() => undefined);
     };

@@ -721,6 +721,30 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
       assert.deepStrictEqual(harness.refreshedDocuments, []);
     });
 
+    test("Should cancel pending debounce timer when active editor triggers immediate refresh before debounce elapses", async () => {
+      const document = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "immediate-cancel.x12");
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: { parse: async () => undefined },
+        ediType: EdiType.X12,
+      });
+      let getParsedCount = 0;
+      (EdiUtils as any).getParsedEdiDocument = async () => {
+        getParsedCount++;
+        return createFakeEdiDocument("immediate error");
+      };
+      const harness = setupRegisterDiagnostics({ debounceMs: 50, stubRefresh: false });
+
+      harness.textDocumentListener!(createTextChangeEvent(document));
+      harness.activeEditorListener!({ document } as vscode.TextEditor);
+
+      await delay(20);
+      assert.strictEqual(getParsedCount, 1);
+
+      await delay(120);
+      assert.strictEqual(getParsedCount, 1);
+      harness.disposables.forEach(disposable => disposable.dispose());
+    });
+
     test("Should ignore unrelated configuration changes and refresh visible editors when ediSupport changes", async () => {
       const documentA = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "config-a.x12");
       const documentB = withUri(EdiMockFactory.createMockDocument("GS*PO*1~", "x12"), "config-b.x12");
