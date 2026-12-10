@@ -87,41 +87,27 @@ export default class WebviewProvider {
   `;
     panel.webview.html = html;
 
-    panel.webview.onDidReceiveMessage(
-      async ({ message }) => {
-        if (typeof message === "string") {
-          await vscode.window.showInformationMessage(message);
-        }
-      },
-      undefined,
-      this.extensionContext.subscriptions
-    );
+    const messageDisposable = panel.webview.onDidReceiveMessage(async (message) => {
+      if (message?.name === "ready") {
+        this.webviewReady = true;
+        await this.flushPendingMessages();
+      } else if (message?.name === "log") {
+        console.log(message.data);
+        await vscode.window.showInformationMessage(message.data);
+      } else if (typeof message?.message === "string") {
+        await vscode.window.showInformationMessage(message.message);
+      }
+    });
 
     panel.onDidDispose(() => {
+      messageDisposable.dispose();
       this.disposeCallback && this.disposeCallback();
     });
 
     this.panel = panel;
 
-    this.receiveMessages();
-
     this.update(document);
     return panel;
-  }
-
-  receiveMessages() {
-    const e = this.panel!.webview.onDidReceiveMessage(async (message) => {
-      if (message.name === "ready") {
-        this.webviewReady = true;
-        await this.flushPendingMessages();
-      } else if (message.name === "log") {
-        console.log(message.data);
-        await vscode.window.showInformationMessage(message.data);
-      }
-    });
-    this.panel!.onDidDispose(() => {
-      e.dispose();
-    });
   }
 
   async update(document: vscode.TextDocument) {

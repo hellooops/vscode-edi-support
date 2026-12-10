@@ -181,9 +181,9 @@ suite("EDI Preview Webview Test Suite", () => {
     const postedMessages: unknown[] = [];
     const shownMessages: string[] = [];
     let webviewMessageListener: ((message: any) => unknown) | undefined;
-    let receivedMessageListener: ((message: any) => unknown) | undefined;
+    let onDidReceiveMessageCallCount = 0;
     const panelDisposeListeners: Array<() => unknown> = [];
-    let disposed = false;
+    let messageDisposableDisposed = false;
 
     vscode.window.createWebviewPanel = (
       viewType: string,
@@ -207,15 +207,14 @@ suite("EDI Preview Webview Test Suite", () => {
             postedMessages.push(message);
             return true;
           },
-          onDidReceiveMessage: (listener: (message: any) => unknown) => {
-            if (!webviewMessageListener) {
-              webviewMessageListener = listener;
-            } else {
-              receivedMessageListener = listener;
-            }
-            return new vscode.Disposable(() => {
-              disposed = true;
+          onDidReceiveMessage: (listener: (message: any) => unknown, _thisArg?: unknown, subscriptions?: vscode.Disposable[]) => {
+            onDidReceiveMessageCallCount++;
+            webviewMessageListener = listener;
+            const disposable = new vscode.Disposable(() => {
+              messageDisposableDisposed = true;
             });
+            subscriptions?.push(disposable);
+            return disposable;
           },
         },
         onDidDispose: (listener: () => unknown) => {
@@ -229,10 +228,11 @@ suite("EDI Preview Webview Test Suite", () => {
       return undefined;
     };
 
-    const provider = new WebviewProvider("test.x12", {
+    const extensionContext = {
       extensionPath: "D:\\Dev\\vscode-edi-support",
-      subscriptions: [],
-    } as unknown as vscode.ExtensionContext);
+      subscriptions: [] as vscode.Disposable[],
+    } as unknown as vscode.ExtensionContext;
+    const provider = new WebviewProvider("test.x12", extensionContext);
     const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
     const ediDocument = createPreviewTestDocument();
     (EdiUtils as any).getEdiParser = () => ({
@@ -253,13 +253,21 @@ suite("EDI Preview Webview Test Suite", () => {
 
       const panel = provider.create(document);
       assert.ok(panel);
+      assert.strictEqual(onDidReceiveMessageCallCount, 1);
+      assert.strictEqual(extensionContext.subscriptions.length, 0);
+      assert.strictEqual(panelDisposeListeners.length, 1);
       assert.ok(provider.panel?.webview.html.includes("EDI Preview"));
       assert.ok(provider.panel?.webview.html.includes("index.js"));
       assert.ok(provider.panel?.webview.html.includes("index.css"));
       await new Promise(resolve => setTimeout(resolve, 0));
       assert.strictEqual(postedMessages.length, 0);
 
-      await receivedMessageListener!({ name: "ready" });
+      await webviewMessageListener!(undefined);
+      await webviewMessageListener!(null);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.deepStrictEqual(shownMessages, []);
+
+      await webviewMessageListener!({ name: "ready" });
 
       assert.strictEqual(postedMessages.length, 1);
       assert.deepStrictEqual(postedMessages[0], {
@@ -319,12 +327,14 @@ suite("EDI Preview Webview Test Suite", () => {
       });
 
       await webviewMessageListener!({ message: "hello" });
-      await receivedMessageListener!({ name: "log", data: "debug" });
+      await webviewMessageListener!({ name: "log", data: "debug" });
       assert.deepStrictEqual(shownMessages, ["hello", "debug"]);
+      assert.strictEqual(messageDisposableDisposed, false);
 
       panelDisposeListeners.forEach(listener => listener());
       assert.deepStrictEqual(shownMessages, ["hello", "debug", "disposed"]);
-      assert.strictEqual(disposed, true);
+      assert.strictEqual(messageDisposableDisposed, true);
+      assert.strictEqual(extensionContext.subscriptions.length, 0);
     } finally {
       vscode.window.createWebviewPanel = originalCreateWebviewPanel;
       vscode.window.showInformationMessage = originalShowInformationMessage;
