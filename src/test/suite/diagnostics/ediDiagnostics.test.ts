@@ -17,6 +17,8 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
   let originalOnDidCloseTextDocument: typeof vscode.workspace.onDidCloseTextDocument;
   let originalOnDidChangeConfiguration: typeof vscode.workspace.onDidChangeConfiguration;
   let originalClearCache: typeof EdiUtils.clearCache;
+  let originalVisibleTextEditors: typeof vscode.window.visibleTextEditors;
+  let originalGetParsedEdiDocument: typeof EdiUtils.getParsedEdiDocument;
 
   setup(() => {
     diagnosticsMgr = new EdiDiagnosticsMgr();
@@ -29,6 +31,8 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
     originalOnDidCloseTextDocument = vscode.workspace.onDidCloseTextDocument;
     originalOnDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration;
     originalClearCache = EdiUtils.clearCache;
+    originalVisibleTextEditors = vscode.window.visibleTextEditors;
+    originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
   });
 
   teardown(() => {
@@ -44,6 +48,11 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
     (vscode.workspace as any).onDidCloseTextDocument = originalOnDidCloseTextDocument;
     (vscode.workspace as any).onDidChangeConfiguration = originalOnDidChangeConfiguration;
     EdiUtils.clearCache = originalClearCache;
+    Object.defineProperty(vscode.window, "visibleTextEditors", {
+      value: originalVisibleTextEditors,
+      configurable: true,
+    });
+    EdiUtils.getParsedEdiDocument = originalGetParsedEdiDocument;
     EdiUtils.clearCache();
   });
 
@@ -359,17 +368,172 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
       const qualifierDiagnostics = capturedDiagnostics.filter(diagnostic => diagnostic.code === DiagnosticErrors.QUALIFIER_INVALID_CODE);
       assert.deepStrictEqual(qualifierDiagnostics, []);
     });
+
+    test("Should not set diagnostics when document version changes during async parse", async () => {
+      const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+      let getErrorsCalled = false;
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: { parse: async () => undefined },
+        ediType: EdiType.X12,
+      });
+      EdiUtils.getParsedEdiDocument = async () => {
+        (document as any).version = document.version + 1;
+        return {
+          getErrors: () => {
+            getErrorsCalled = true;
+            return [{ error: "stale error", code: "STALE", severity: DiagnosticErrorSeverity.ERROR }];
+          },
+        } as any;
+      };
+
+      let setCalled = false;
+      const diagnosticsCollection = {
+        set: () => {
+          setCalled = true;
+        },
+      } as unknown as vscode.DiagnosticCollection;
+
+      await diagnosticsMgr.refreshDiagnostics(document, diagnosticsCollection);
+
+      assert.strictEqual(setCalled, false);
+      assert.strictEqual(getErrorsCalled, false);
+    });
+
+    test("Should not set diagnostics when document is closed during async parse", async () => {
+      const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: { parse: async () => undefined },
+        ediType: EdiType.X12,
+      });
+      EdiUtils.getParsedEdiDocument = async () => {
+        (document as any).isClosed = true;
+        return {
+          getErrors: () => [{ error: "closed error", code: "CLOSED", severity: DiagnosticErrorSeverity.ERROR }],
+        } as any;
+      };
+
+      let setCalled = false;
+      const diagnosticsCollection = {
+        set: () => {
+          setCalled = true;
+        },
+      } as unknown as vscode.DiagnosticCollection;
+
+      await diagnosticsMgr.refreshDiagnostics(document, diagnosticsCollection);
+
+      assert.strictEqual(setCalled, false);
+    });
   });
 
   suite("registerDiagnostics", () => {
+    const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+    const withUri = (document: vscode.TextDocument, path: string): vscode.TextDocument => {
+      (document as any).uri = vscode.Uri.file(path);
+      return document;
+    };
+
+    const createTextChangeEvent = (document: vscode.TextDocument, hasChanges = true): vscode.TextDocumentChangeEvent =>
+      ({ document, contentChanges: hasChanges ? [{}] : [] }) as unknown as vscode.TextDocumentChangeEvent;
+
+    const createConfigChangeEvent = (affected: boolean, requestedSections: string[] = []): vscode.ConfigurationChangeEvent =>
+      ({
+        affectsConfiguration: (section?: string) => {
+          if (section) {
+            requestedSections.push(section);
+          }
+          return affected;
+        },
+      }) as unknown as vscode.ConfigurationChangeEvent;
+
+    const createFakeEdiDocument = (message: string, onGetErrors?: () => void) => ({
+      getErrors: () => {
+        onGetErrors?.();
+        return [{ error: message, code: "TEST_ERROR", severity: DiagnosticErrorSeverity.ERROR }];
+      },
+    });
+
+    const setupDeferredParsing = () => {
+      const pendingParses: Array<(document: any) => void> = [];
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: { parse: async () => undefined },
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = () =>
+        new Promise<any>(resolve => {
+          pendingParses.push(resolve);
+        });
+      return pendingParses;
+    };
+
+    function setupRegisterDiagnostics(options: { activeDocument?: vscode.TextDocument; visibleDocuments?: vscode.TextDocument[]; debounceMs?: number; stubRefresh?: boolean } = {}) {
+      const mgr = new EdiDiagnosticsMgr(options.debounceMs ?? 25);
+      const refreshedDocuments: string[] = [];
+      const deletedUris: string[] = [];
+      const state: { clearCacheCount: number; collectionName: string | undefined; setUris: string[] } = { clearCacheCount: 0, collectionName: undefined, setUris: [] };
+      let activeEditorListener: ((editor: vscode.TextEditor | undefined) => unknown) | undefined;
+      let textDocumentListener: ((event: vscode.TextDocumentChangeEvent) => unknown) | undefined;
+      let closeDocumentListener: ((document: vscode.TextDocument) => unknown) | undefined;
+      let configListener: ((event: vscode.ConfigurationChangeEvent) => unknown) | undefined;
+
+      Object.defineProperty(vscode.window, "activeTextEditor", {
+        value: options.activeDocument ? { document: options.activeDocument } : undefined,
+        configurable: true,
+      });
+      Object.defineProperty(vscode.window, "visibleTextEditors", {
+        value: (options.visibleDocuments ?? []).map(document => ({ document })),
+        configurable: true,
+      });
+      vscode.languages.createDiagnosticCollection = (name?: string) => {
+        state.collectionName = name;
+        return {
+          delete: (uri: vscode.Uri) => {
+            deletedUris.push(uri.toString());
+          },
+          set: (uri: vscode.Uri) => {
+            state.setUris.push(uri.toString());
+          },
+          dispose: () => {},
+        } as unknown as vscode.DiagnosticCollection;
+      };
+      (vscode.window as any).onDidChangeActiveTextEditor = (listener: (editor: vscode.TextEditor | undefined) => unknown) => {
+        activeEditorListener = listener;
+        return new vscode.Disposable(() => {});
+      };
+      (vscode.workspace as any).onDidChangeTextDocument = (listener: (event: vscode.TextDocumentChangeEvent) => unknown) => {
+        textDocumentListener = listener;
+        return new vscode.Disposable(() => {});
+      };
+      (vscode.workspace as any).onDidCloseTextDocument = (listener: (document: vscode.TextDocument) => unknown) => {
+        closeDocumentListener = listener;
+        return new vscode.Disposable(() => {});
+      };
+      (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => unknown) => {
+        configListener = listener;
+        return new vscode.Disposable(() => {});
+      };
+      if (options.stubRefresh ?? true) {
+        mgr.refreshDiagnostics = async (document: vscode.TextDocument) => {
+          refreshedDocuments.push(document.uri.toString());
+        };
+      }
+      EdiUtils.clearCache = () => {
+        state.clearCacheCount++;
+      };
+
+      const disposables = mgr.registerDiagnostics();
+      return { mgr, disposables, refreshedDocuments, deletedUris, state, activeEditorListener, textDocumentListener, closeDocumentListener, configListener };
+    }
+
     test("Should create diagnostic collection, refresh active editor and wire listeners", async () => {
-      const activeDocument = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
-      const changedDocument = EdiMockFactory.createMockDocument("GS*PO*1~", "x12");
-      const closedDocument = EdiMockFactory.createMockDocument("ST*850*1~", "x12");
+      const activeDocument = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "active.x12");
+      const changedDocument = withUri(EdiMockFactory.createMockDocument("GS*PO*1~", "x12"), "changed.x12");
+      const closedDocument = withUri(EdiMockFactory.createMockDocument("ST*850*1~", "x12"), "closed.x12");
       const diagnosticCollection = {
         delete: (uri: vscode.Uri) => {
           deletedUris.push(uri.toString());
         },
+        dispose: () => {},
       } as unknown as vscode.DiagnosticCollection;
       const deletedUris: string[] = [];
       const refreshedDocuments: string[] = [];
@@ -382,6 +546,10 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
 
       Object.defineProperty(vscode.window, "activeTextEditor", {
         value: { document: activeDocument },
+        configurable: true,
+      });
+      Object.defineProperty(vscode.window, "visibleTextEditors", {
+        value: [],
         configurable: true,
       });
       vscode.languages.createDiagnosticCollection = (name?: string) => {
@@ -414,7 +582,7 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
       const disposables = diagnosticsMgr.registerDiagnostics();
 
       assert.strictEqual(collectionName, constants.diagnostic.diagnosticCollectionId);
-      assert.strictEqual(disposables.length, 5);
+      assert.strictEqual(disposables.length, 6);
       assert.deepStrictEqual(refreshedDocuments, [activeDocument.uri.toString()]);
       assert.ok(activeEditorListener);
       assert.ok(textDocumentListener);
@@ -423,7 +591,7 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
 
       await activeEditorListener!({ document: changedDocument } as vscode.TextEditor);
       await activeEditorListener!(undefined);
-      await textDocumentListener!({ document: changedDocument } as vscode.TextDocumentChangeEvent);
+      await textDocumentListener!(createTextChangeEvent(changedDocument));
       closeDocumentListener!({
         ...closedDocument,
         isClosed: false,
@@ -432,16 +600,27 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
         ...closedDocument,
         isClosed: true,
       } as vscode.TextDocument);
-      await configListener!({} as vscode.ConfigurationChangeEvent);
+      const requestedSections: string[] = [];
+      await configListener!(createConfigChangeEvent(true, requestedSections));
+
+      assert.deepStrictEqual(requestedSections, [constants.configuration.ediSupport]);
+      assert.deepStrictEqual(refreshedDocuments, [
+        activeDocument.uri.toString(),
+        changedDocument.uri.toString(),
+        activeDocument.uri.toString(),
+      ]);
+
+      await delay(200);
 
       assert.deepStrictEqual(refreshedDocuments, [
         activeDocument.uri.toString(),
         changedDocument.uri.toString(),
-        changedDocument.uri.toString(),
         activeDocument.uri.toString(),
+        changedDocument.uri.toString(),
       ]);
       assert.deepStrictEqual(deletedUris, [closedDocument.uri.toString()]);
       assert.strictEqual(clearCacheCount, 1);
+      disposables.forEach(disposable => disposable.dispose());
     });
 
     test("Should skip initial and configuration refresh when there is no active editor", async () => {
@@ -450,8 +629,13 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
         value: undefined,
         configurable: true,
       });
+      Object.defineProperty(vscode.window, "visibleTextEditors", {
+        value: [],
+        configurable: true,
+      });
       vscode.languages.createDiagnosticCollection = () => ({
         delete: () => {},
+        dispose: () => {},
       }) as unknown as vscode.DiagnosticCollection;
       (vscode.window as any).onDidChangeActiveTextEditor = () => new vscode.Disposable(() => {});
       (vscode.workspace as any).onDidChangeTextDocument = () => new vscode.Disposable(() => {});
@@ -470,11 +654,164 @@ suite("EdiDiagnosticsMgr Test Suite", () => {
         clearCacheCount++;
       };
 
-      diagnosticsMgr.registerDiagnostics();
-      await configListener!({} as vscode.ConfigurationChangeEvent);
+      const disposables = diagnosticsMgr.registerDiagnostics();
+      await configListener!(createConfigChangeEvent(true));
 
       assert.strictEqual(refreshCount, 0);
       assert.strictEqual(clearCacheCount, 1);
+      disposables.forEach(disposable => disposable.dispose());
+    });
+
+    test("Should ignore text document changes with empty contentChanges or unsupported language", async () => {
+      const harness = setupRegisterDiagnostics();
+      const document = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "empty.x12");
+      const unsupportedDocument = withUri(EdiMockFactory.createMockDocument("plain text", "plaintext"), "plain.txt");
+
+      harness.textDocumentListener!(createTextChangeEvent(document, false));
+      harness.textDocumentListener!(createTextChangeEvent(unsupportedDocument, true));
+
+      await delay(100);
+
+      assert.deepStrictEqual(harness.refreshedDocuments, []);
+      harness.disposables.forEach(disposable => disposable.dispose());
+    });
+
+    test("Should debounce edits per document URI and keep documents independent", async () => {
+      const harness = setupRegisterDiagnostics({ debounceMs: 25 });
+      const documentA = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "a.x12");
+      const documentB = withUri(EdiMockFactory.createMockDocument("GS*PO*1~", "x12"), "b.x12");
+
+      harness.textDocumentListener!(createTextChangeEvent(documentA));
+      harness.textDocumentListener!(createTextChangeEvent(documentA));
+      harness.textDocumentListener!(createTextChangeEvent(documentA));
+      harness.textDocumentListener!(createTextChangeEvent(documentB));
+
+      assert.deepStrictEqual(harness.refreshedDocuments, []);
+
+      await delay(100);
+
+      assert.strictEqual(harness.refreshedDocuments.filter(uri => uri === documentA.uri.toString()).length, 1);
+      assert.strictEqual(harness.refreshedDocuments.filter(uri => uri === documentB.uri.toString()).length, 1);
+      harness.disposables.forEach(disposable => disposable.dispose());
+    });
+
+    test("Should cancel pending debounce timer when document closes", async () => {
+      const harness = setupRegisterDiagnostics({ debounceMs: 25 });
+      const document = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "close.x12");
+
+      harness.textDocumentListener!(createTextChangeEvent(document));
+      harness.closeDocumentListener!({ ...document, isClosed: true } as vscode.TextDocument);
+
+      await delay(100);
+
+      assert.deepStrictEqual(harness.refreshedDocuments, []);
+      assert.deepStrictEqual(harness.deletedUris, [document.uri.toString()]);
+      harness.disposables.forEach(disposable => disposable.dispose());
+    });
+
+    test("Should cancel pending debounce timers on disposal", async () => {
+      const harness = setupRegisterDiagnostics({ debounceMs: 25 });
+      const document = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "dispose.x12");
+
+      harness.textDocumentListener!(createTextChangeEvent(document));
+      harness.disposables.forEach(disposable => disposable.dispose());
+
+      await delay(100);
+
+      assert.deepStrictEqual(harness.refreshedDocuments, []);
+    });
+
+    test("Should ignore unrelated configuration changes and refresh visible editors when ediSupport changes", async () => {
+      const documentA = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "config-a.x12");
+      const documentB = withUri(EdiMockFactory.createMockDocument("GS*PO*1~", "x12"), "config-b.x12");
+      const harness = setupRegisterDiagnostics({
+        activeDocument: documentA,
+        visibleDocuments: [documentA, documentB],
+      });
+      harness.refreshedDocuments.length = 0;
+
+      const ignoredSections: string[] = [];
+      harness.configListener!(createConfigChangeEvent(false, ignoredSections));
+
+      assert.deepStrictEqual(ignoredSections, [constants.configuration.ediSupport]);
+      assert.strictEqual(harness.state.clearCacheCount, 0);
+      assert.deepStrictEqual(harness.refreshedDocuments, []);
+
+      const affectedSections: string[] = [];
+      harness.configListener!(createConfigChangeEvent(true, affectedSections));
+
+      assert.deepStrictEqual(affectedSections, [constants.configuration.ediSupport]);
+      assert.strictEqual(harness.state.clearCacheCount, 1);
+      assert.deepStrictEqual(harness.refreshedDocuments, [documentA.uri.toString(), documentB.uri.toString()]);
+      harness.disposables.forEach(disposable => disposable.dispose());
+    });
+
+    test("Should not set diagnostics when disposed while parsing is in-flight", async () => {
+      const pendingParses = setupDeferredParsing();
+      const harness = setupRegisterDiagnostics({ debounceMs: 25, stubRefresh: false });
+      const document = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "inflight-dispose.x12");
+
+      harness.textDocumentListener!(createTextChangeEvent(document));
+      await delay(60);
+      assert.strictEqual(pendingParses.length, 1);
+
+      harness.disposables.forEach(disposable => disposable.dispose());
+
+      let getErrorsCalled = false;
+      pendingParses[0](createFakeEdiDocument("in-flight error", () => {
+        getErrorsCalled = true;
+      }));
+      await delay(20);
+
+      assert.deepStrictEqual(harness.state.setUris, []);
+      assert.strictEqual(getErrorsCalled, false);
+    });
+
+    test("Should not let a parse started before a configuration change overwrite newer diagnostics", async () => {
+      const document = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "config-race.x12");
+      const pendingParses = setupDeferredParsing();
+      const harness = setupRegisterDiagnostics({
+        activeDocument: document,
+        visibleDocuments: [document],
+        stubRefresh: false,
+      });
+      assert.strictEqual(pendingParses.length, 1);
+
+      harness.configListener!(createConfigChangeEvent(true));
+      assert.strictEqual(harness.state.clearCacheCount, 1);
+      assert.strictEqual(pendingParses.length, 2);
+
+      let staleGetErrorsCalled = false;
+      pendingParses[0](createFakeEdiDocument("stale error", () => {
+        staleGetErrorsCalled = true;
+      }));
+      await delay(20);
+
+      assert.deepStrictEqual(harness.state.setUris, []);
+      assert.strictEqual(staleGetErrorsCalled, false);
+
+      let freshGetErrorsCalled = false;
+      pendingParses[1](createFakeEdiDocument("fresh error", () => {
+        freshGetErrorsCalled = true;
+      }));
+      await delay(20);
+
+      assert.deepStrictEqual(harness.state.setUris, [document.uri.toString()]);
+      assert.strictEqual(freshGetErrorsCalled, true);
+      harness.disposables.forEach(disposable => disposable.dispose());
+    });
+
+    test("Should refresh the same document only once when split editors show it on configuration change", async () => {
+      const document = withUri(EdiMockFactory.createMockDocument("ISA*00*~", "x12"), "split.x12");
+      const harness = setupRegisterDiagnostics({
+        visibleDocuments: [document, document],
+      });
+
+      harness.configListener!(createConfigChangeEvent(true));
+
+      assert.strictEqual(harness.state.clearCacheCount, 1);
+      assert.deepStrictEqual(harness.refreshedDocuments, [document.uri.toString()]);
+      harness.disposables.forEach(disposable => disposable.dispose());
     });
   });
 });

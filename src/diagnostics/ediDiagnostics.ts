@@ -9,8 +9,13 @@ export class DiagnosticsWithContext extends vscode.Diagnostic {
 }
 
 export class EdiDiagnosticsMgr implements IDiagnosticsable {
-  async refreshDiagnostics(document: vscode.TextDocument, ediDiagnostics: vscode.DiagnosticCollection): Promise<void> {
-    if (![constants.ediDocument.x12.name, constants.ediDocument.edifact.name, constants.ediDocument.vda.name].includes(document.languageId)) {
+  constructor(private readonly debounceMs: number = 150) {}
+
+  async refreshDiagnostics(document: vscode.TextDocument, ediDiagnostics: vscode.DiagnosticCollection, shouldAbort?: () => boolean): Promise<void> {
+    if (shouldAbort?.()) {
+      return;
+    }
+    if (!EdiUtils.isLanguageSupported(document.languageId)) {
       return;
     }
 
@@ -23,7 +28,11 @@ export class EdiDiagnosticsMgr implements IDiagnosticsable {
       return;
     }
 
+    const documentVersion = document.version;
     const ediDocument = await EdiUtils.getParsedEdiDocument(document);
+    if (document.version !== documentVersion || document.isClosed || shouldAbort?.()) {
+      return;
+    }
     if (!ediDocument) {
       return;
     }
@@ -67,27 +76,82 @@ export class EdiDiagnosticsMgr implements IDiagnosticsable {
 
   registerDiagnostics(): vscode.Disposable[] {
     const ediDiagnostics = vscode.languages.createDiagnosticCollection(constants.diagnostic.diagnosticCollectionId);
+    const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const clearPendingTimer = (uri: string) => {
+      const timer = pendingTimers.get(uri);
+      if (timer) {
+        clearTimeout(timer);
+        pendingTimers.delete(uri);
+      }
+    };
+    let isDisposed = false;
+    let configGeneration = 0;
+    const runRefresh = (document: vscode.TextDocument) => {
+      if (isDisposed) {
+        return;
+      }
+      const generationAtRefreshStart = configGeneration;
+      void this.refreshDiagnostics(document, ediDiagnostics, () => isDisposed || configGeneration !== generationAtRefreshStart).catch(() => undefined);
+    };
     if (vscode.window.activeTextEditor) {
-      this.refreshDiagnostics(vscode.window.activeTextEditor.document, ediDiagnostics);
+      runRefresh(vscode.window.activeTextEditor.document);
     }
     return [
       ediDiagnostics,
       vscode.window.onDidChangeActiveTextEditor(editor => {
         if (editor) {
-          this.refreshDiagnostics(editor.document, ediDiagnostics);
+          runRefresh(editor.document);
         }
       }),
-      vscode.workspace.onDidChangeTextDocument(editor => this.refreshDiagnostics(editor.document, ediDiagnostics)),
+      vscode.workspace.onDidChangeTextDocument(e => {
+        if (isDisposed || e.contentChanges.length === 0) {
+          return;
+        }
+        if (!EdiUtils.isLanguageSupported(e.document.languageId)) {
+          return;
+        }
+        const uri = e.document.uri.toString();
+        clearPendingTimer(uri);
+        const timer = setTimeout(() => {
+          pendingTimers.delete(uri);
+          runRefresh(e.document);
+        }, this.debounceMs);
+        pendingTimers.set(uri, timer);
+      }),
       vscode.workspace.onDidCloseTextDocument(doc => {
+        if (isDisposed) {
+          return;
+        }
+        clearPendingTimer(doc.uri.toString());
         if (doc.isClosed) {
-          return ediDiagnostics.delete(doc.uri);
+          ediDiagnostics.delete(doc.uri);
         }
       }),
-      vscode.workspace.onDidChangeConfiguration(async (e) => {
-        EdiUtils.clearCache();
-        if (vscode.window.activeTextEditor) {
-          this.refreshDiagnostics(vscode.window.activeTextEditor.document, ediDiagnostics);
+      vscode.workspace.onDidChangeConfiguration(e => {
+        if (isDisposed || !e.affectsConfiguration(constants.configuration.ediSupport)) {
+          return;
         }
+        configGeneration++;
+        EdiUtils.clearCache();
+        const visibleEditors = vscode.window.visibleTextEditors;
+        if (visibleEditors && visibleEditors.length > 0) {
+          const refreshedUris = new Set<string>();
+          visibleEditors.forEach(editor => {
+            const uri = editor.document.uri.toString();
+            if (refreshedUris.has(uri)) {
+              return;
+            }
+            refreshedUris.add(uri);
+            runRefresh(editor.document);
+          });
+        } else if (vscode.window.activeTextEditor) {
+          runRefresh(vscode.window.activeTextEditor.document);
+        }
+      }),
+      new vscode.Disposable(() => {
+        isDisposed = true;
+        pendingTimers.forEach(timer => clearTimeout(timer));
+        pendingTimers.clear();
       }),
     ];
   }
