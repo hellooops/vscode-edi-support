@@ -624,7 +624,86 @@ suite("edi-parser entities", () => {
     assert.strictEqual(transactionSet.segments[0].id, "BGM");
     assert.strictEqual(transactionSet.endSegment!.id, "SE");
   });
+
+  test("EdiDocumentBuilder should retain each loaded schema on its transaction set after unload", async () => {
+    const builder = new EdiDocumentBuilder(new EdiDocumentSeparators(), EdiType.EDIFACT, {
+      interchangeStartSegmentName: "UNB",
+      interchangeEndSegmentName: "UNZ",
+      functionalGroupStartSegmentName: "UNG",
+      functionalGroupEndSegmentName: "UNE",
+      transactionSetStartSegmentName: "UNH",
+      transactionSetEndSegmentName: "UNT",
+    });
+    const firstSchema = createFakeSchema("FIRSTONLY", "First schema segment");
+    const secondSchema = createFakeSchema("SECONDONLY", "Second schema segment");
+    const schemas = [firstSchema, secondSchema];
+    let unloadCount = 0;
+
+    builder.onParseInterchangeMeta(() => ({ id: "242" }));
+    builder.onParseFunctionalGroupMeta(() => ({ id: "1" }));
+    builder.onParseTransactionSetMeta((_interchangeSegment, _functionalGroupSegment, segment) => ({ id: segment.id, release: "D96A", version: "ORDERS" }));
+    builder.onLoadSchema(async () => schemas.shift() as any);
+    builder.onUnloadSchema(() => {
+      unloadCount++;
+    });
+
+    await builder.addSegment(createSegment("UNB", 0, "'"));
+    await builder.addSegment(createSegment("UNG", 0, "'"));
+    await builder.addSegment(createSegment("UNH", 0, "'"));
+    await builder.addSegment(createSegment("BGM", 0, "'"));
+    await builder.addSegment(createSegment("UNT", 0, "'"));
+    await builder.addSegment(createSegment("UNH", 0, "'"));
+    await builder.addSegment(createSegment("BGM", 0, "'"));
+    await builder.addSegment(createSegment("UNT", 0, "'"));
+    await builder.addSegment(createSegment("UNE", 0, "'"));
+    await builder.addSegment(createSegment("UNZ", 0, "'"));
+
+    const ediDocument = builder.buildEdiDocument();
+    const transactionSets = ediDocument.interchanges[0].functionalGroups[0].transactionSets;
+
+    assert.strictEqual(unloadCount, 2);
+    assert.strictEqual(transactionSets.length, 2);
+    assert.strictEqual(transactionSets[0].schema, firstSchema);
+    assert.strictEqual(transactionSets[1].schema, secondSchema);
+    assert.strictEqual(transactionSets[0].segments[0].transactionSetParent?.schema, firstSchema);
+    assert.strictEqual(transactionSets[1].segments[0].transactionSetParent?.schema, secondSchema);
+
+    const serialized = JSON.stringify(ediDocument.toObject());
+    assert.strictEqual((transactionSets[0].toObject() as any).schema, undefined);
+    assert.ok(!serialized.includes("First schema segment"));
+    assert.ok(!serialized.includes("SECONDONLY"));
+  });
+
+  test("EdiDocumentBuilder should retain the loaded schema for auto-started transaction sets", async () => {
+    const builder = new EdiDocumentBuilder(new EdiDocumentSeparators(), EdiType.X12, {
+      transactionSetEndSegmentName: "SE",
+    });
+    const schema = createFakeSchema("BEG", "Auto schema segment");
+
+    builder.onParseTransactionSetMeta(() => ({ id: "AUTO", release: "00401", version: "850" }));
+    builder.onLoadSchema(async () => schema as any);
+    builder.onUnloadSchema(() => {});
+
+    await builder.addSegment(createSegment("BEG", 0, "~"));
+    await builder.addSegment(createTrailer("SE", "1", "AUTO"));
+
+    const transactionSet = builder.buildEdiDocument().interchanges[0].functionalGroups[0].transactionSets[0];
+
+    assert.strictEqual(transactionSet.schema, schema);
+    assert.strictEqual((transactionSet.toObject() as any).schema, undefined);
+  });
 });
+
+function createFakeSchema(segmentName: string, desc: string): any {
+  return {
+    ediReleaseSchema: {
+      release: "TEST",
+      segments: {
+        [segmentName]: { desc, purpose: `${desc} purpose` },
+      },
+    },
+  };
+}
 
 function createHierarchy(): {
   document: EdiDocumentType;

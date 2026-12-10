@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { IProvidable } from "../interfaces/providable";
-import { EdiElement, EdiType, EdiSchema } from "edi-parser";
+import { EdiDocument, EdiElement, EdiSegment, EdiType, EdiSchema } from "edi-parser";
 import { EdiUtils } from "../utils/ediUtils";
 
 export class CompletionItemEdiProvider implements vscode.CompletionItemProvider, IProvidable {
@@ -25,11 +25,60 @@ export class CompletionItemEdiProvider implements vscode.CompletionItemProvider,
     if (element) {
       return this.getElementCompletionItems(element);
     } else {
-      return this.getSegmentCompletionItems(parser.schema);
+      return this.getSegmentCompletionItems(this.resolveSegmentSchema(segment, ediDocument, parser.schema));
     }
   }
   resolveCompletionItem?(item: vscode.CompletionItem, token: vscode.CancellationToken): vscode.ProviderResult<vscode.CompletionItem> {
     return item;
+  }
+
+  // parser.schema is cleared when a transaction set ends (SE/UNT), so resolve
+  // the schema retained on the enclosing transaction set first and only fall
+  // back to parser.schema (e.g. for an unclosed transaction set).
+  private resolveSegmentSchema(segment: EdiSegment, ediDocument: EdiDocument, fallbackSchema: EdiSchema | undefined): EdiSchema | undefined {
+    const visited = new Set<EdiSegment>();
+    let current: EdiSegment | undefined = segment;
+    let functionalGroup = segment.functionalGroupParent;
+    while (current && !visited.has(current)) {
+      visited.add(current);
+      if (!functionalGroup) {
+        functionalGroup = current.functionalGroupParent;
+      }
+      const schema = current.transactionSetParent?.schema;
+      if (schema) {
+        return schema;
+      }
+      current = current.parentSegment;
+    }
+
+    // Start/end segments (ST/SE, UNH/UNT) link to their functional group, not
+    // to the transaction set.
+    const schemaFromFunctionalGroup = functionalGroup?.transactionSets.find(
+      transactionSet => transactionSet.startSegment === segment || transactionSet.endSegment === segment
+    )?.schema;
+    if (schemaFromFunctionalGroup) {
+      return schemaFromFunctionalGroup;
+    }
+
+    // Synthetic loop segments have no transactionSetParent of their own.
+    const transactionSets = ediDocument?.interchanges?.flatMap(
+      interchange => interchange.functionalGroups?.flatMap(functionalGroupItem => functionalGroupItem.transactionSets ?? []) ?? []
+    ) ?? [];
+    const containingTransactionSet = transactionSets.find(transactionSet =>
+      transactionSet.schema
+      && (transactionSet.startSegment === segment
+        || transactionSet.endSegment === segment
+        || this.containsSegment(transactionSet.segments, segment))
+    );
+    if (containingTransactionSet?.schema) {
+      return containingTransactionSet.schema;
+    }
+
+    return fallbackSchema;
+  }
+
+  private containsSegment(segments: EdiSegment[] | undefined, target: EdiSegment): boolean {
+    return segments?.some(current => current === target || this.containsSegment(current.Loop, target)) ?? false;
   }
 
   private getSegmentCompletionItems(schema: EdiSchema | undefined): vscode.CompletionItem[] {

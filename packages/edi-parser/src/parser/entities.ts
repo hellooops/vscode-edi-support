@@ -1,4 +1,4 @@
-import { EdiQualifier, EdiReleaseSchemaElement, EdiReleaseSchemaSegment } from "../schemas/schemas";
+import { EdiQualifier, EdiReleaseSchemaElement, EdiReleaseSchemaSegment, type EdiSchema } from "../schemas/schemas";
 import * as constants from "../constants";
 import Utils from "../utils/utils";
 import MessageInfo from "../interfaces/messageInfo";
@@ -481,6 +481,10 @@ export interface EdiTransactionSetMeta {
 
 export class EdiTransactionSet implements EdiObjectConvertible<EdiTransactionSetObject>, IDiagnosticErrorAble {
   meta: EdiTransactionSetMeta;
+
+  // Kept after the parser unloads its current schema, so consumers can still
+  // resolve this transaction set's schema. Intentionally omitted from toObject().
+  schema?: EdiSchema;
 
   segments: EdiSegment[];
 
@@ -1245,7 +1249,9 @@ export interface EdiStandardOptions {
 type ParseInterchangeMetaFunc = (interchangeSegment: EdiSegment | undefined) => EdiInterchangeMeta;
 type ParseFunctionalGroupMetaFunc = (interchangeSegment: EdiSegment | undefined, functionalGroupSegment: EdiSegment) => EdiFunctionalGroupMeta;
 type ParseTransactionSetMetaFunc = (interchangeSegment: EdiSegment | undefined, functionalGroupSegment: EdiSegment | undefined, transactionSetSegment: EdiSegment) => EdiTransactionSetMeta;
-type LoadSchemaFunc = (meta: EdiTransactionSetMeta) => Promise<boolean>;
+// Returning the loaded schema lets the builder retain it on the transaction
+// set; returning a boolean keeps the legacy behavior (no retained schema).
+type LoadSchemaFunc = (meta: EdiTransactionSetMeta) => Promise<boolean | EdiSchema>;
 type UnloadSchemaFunc = () => void;
 type SchemaLoadedFunc = () => void;
 type LoadTransactionSetStartSegmentSchemaFunc = (segment: EdiSegment) => Promise<EdiSegment>;
@@ -1304,8 +1310,11 @@ export class EdiDocumentBuilder {
     this.pendingComments = [];
     if (!this.options.transactionSetStartSegmentName && !this.transactionSetStarted) {
       const transactionSetMeta = this.parseTransactionSetMetaFunc!(undefined, undefined, segment);
+      let loadedSchema: EdiSchema | undefined;
       if (this.loadSchemaFunc) {
-        const schemaLoaded = await this.loadSchemaFunc(transactionSetMeta);
+        const schemaResult = await this.loadSchemaFunc(transactionSetMeta);
+        const schemaLoaded = typeof schemaResult === "boolean" ? schemaResult : !!schemaResult;
+        loadedSchema = typeof schemaResult === "boolean" ? undefined : schemaResult;
         if (schemaLoaded && this.loadTransactionSetStartSegmentSchemaFunc) {
           segment = await this.loadTransactionSetStartSegmentSchemaFunc(segment);
         }
@@ -1314,7 +1323,10 @@ export class EdiDocumentBuilder {
         }
       }
 
-      this.ediDocument.startTransactionSet(transactionSetMeta, undefined);
+      const transactionSet = this.ediDocument.startTransactionSet(transactionSetMeta, undefined);
+      if (loadedSchema) {
+        transactionSet.schema = loadedSchema;
+      }
       this.transactionSetStarted = true;
     }
 
@@ -1338,8 +1350,11 @@ export class EdiDocumentBuilder {
       this.functionalGroupSegment = undefined;
     } else if (segment.id === this.options.transactionSetStartSegmentName || (Array.isArray(this.options.transactionSetStartSegmentName) && this.options.transactionSetStartSegmentName.includes(segment.id))) {
       const transactionSetMeta = this.parseTransactionSetMetaFunc!(this.interchangeSegment, this.functionalGroupSegment!, segment);
+      let loadedSchema: EdiSchema | undefined;
       if (this.loadSchemaFunc) {
-        const schemaLoaded = await this.loadSchemaFunc(transactionSetMeta);
+        const schemaResult = await this.loadSchemaFunc(transactionSetMeta);
+        const schemaLoaded = typeof schemaResult === "boolean" ? schemaResult : !!schemaResult;
+        loadedSchema = typeof schemaResult === "boolean" ? undefined : schemaResult;
         if (schemaLoaded && this.loadTransactionSetStartSegmentSchemaFunc) {
           segment = await this.loadTransactionSetStartSegmentSchemaFunc(segment);
         }
@@ -1347,7 +1362,10 @@ export class EdiDocumentBuilder {
           this.schemaLoadedFunc();
         }
       }
-      this.ediDocument.startTransactionSet(transactionSetMeta, segment);
+      const transactionSet = this.ediDocument.startTransactionSet(transactionSetMeta, segment);
+      if (loadedSchema) {
+        transactionSet.schema = loadedSchema;
+      }
     } else if (segment.id === this.options.transactionSetEndSegmentName || (Array.isArray(this.options.transactionSetEndSegmentName) && this.options.transactionSetEndSegmentName.includes(segment.id))) {
       const transactionSet = this.ediDocument.endTransactionSet(segment);
       if (this.afterEndTransactionSetFunc) await this.afterEndTransactionSetFunc(transactionSet);

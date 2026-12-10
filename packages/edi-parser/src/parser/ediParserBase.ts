@@ -70,7 +70,8 @@ export abstract class EdiParserBase {
     });
     ediDocumentBuilder.onLoadSchema(async (meta: EdiTransactionSetMeta) => {
       // TODO(Deric): Don't load schema here, in parseSegment
-      return await this.loadSchema(meta);
+      const schemaLoaded = await this.loadSchema(meta);
+      return schemaLoaded ? this.schema ?? true : false;
     });
     ediDocumentBuilder.onUnloadSchema(() => {
       this.unloadSchema();
