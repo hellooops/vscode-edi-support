@@ -126,6 +126,145 @@ suite("DocumentSymbolsEdiProvider Test Suite", () => {
     assert.strictEqual(result[0].detail, "Interchange");
   });
 
+  test("Should return valid symbols without throwing when X12 interchange is missing IEA trailer", async () => {
+    const document = EdiMockFactory.createMockDocument("ISA*00~\nGS*IN~\nST*850*0001~\nBEG*00~\nSE*2*0001~\nGE*1*1~", "x12");
+    const ediDocument = createDocumentSymbolFixture();
+    ediDocument.separatorsSegment = undefined;
+    ediDocument.interchanges[0].endSegment = undefined;
+
+    stubSymbolRanges(document);
+    stubParsedDocument(ediDocument, EdiType.X12);
+
+    const result = await provider.provideDocumentSymbols(document, EdiMockFactory.createMockCancellationToken()) as vscode.DocumentSymbol[];
+
+    assert.strictEqual(result.length, 1);
+    assertSymbolsHaveValidRanges(result);
+    const interchangeSymbol = result[0];
+    assert.strictEqual(interchangeSymbol.name, "0001");
+    assert.deepStrictEqual(interchangeSymbol.children.map(child => child.name), ["ISA", "1"]);
+
+    const transactionSetSymbol = interchangeSymbol.children[1].children[0];
+    assert.deepStrictEqual(transactionSetSymbol.children.map(child => child.name), ["ST", "PO1Loop1", "BEG", "SE"]);
+  });
+
+  test("Should return valid symbols without throwing when EDIFACT interchange is missing UNZ trailer", async () => {
+    const document = EdiMockFactory.createMockDocument("UNB+UNOA:1+S+R+DT:1200+0001'\nUNG+INVOIC+S+R+DT:1200+1'\nUNH+0001+INVOIC:D:01B'\nUNT+2+0001'\nUNE+1+1'", "edifact");
+    const ediDocument = createDocumentSymbolFixture();
+    ediDocument.separatorsSegment = undefined;
+
+    const interchange = ediDocument.interchanges[0];
+    const functionalGroup = interchange.functionalGroups[0];
+    const transactionSet = functionalGroup.transactionSets[0];
+    interchange.startSegment!.id = "UNB";
+    interchange.endSegment = undefined;
+    functionalGroup.startSegment!.id = "UNG";
+    functionalGroup.endSegment = undefined;
+    transactionSet.startSegment!.id = "UNH";
+    transactionSet.endSegment = undefined;
+
+    stubSymbolRanges(document);
+    stubParsedDocument(ediDocument, EdiType.EDIFACT);
+
+    const result = await provider.provideDocumentSymbols(document, EdiMockFactory.createMockCancellationToken()) as vscode.DocumentSymbol[];
+
+    assert.strictEqual(result.length, 1);
+    assertSymbolsHaveValidRanges(result);
+    const interchangeSymbol = result[0];
+    assert.deepStrictEqual(interchangeSymbol.children.map(child => child.name), ["UNB", "1"]);
+
+    const transactionSetSymbol = interchangeSymbol.children[1].children[0];
+    assert.deepStrictEqual(transactionSetSymbol.children.map(child => child.name), ["UNH", "PO1Loop1", "BEG"]);
+  });
+
+  test("Should return valid symbols without throwing when interchange header ISA or UNB is missing", async () => {
+    const x12Document = EdiMockFactory.createMockDocument("GS*IN~\nST*850*0001~\nSE*2*0001~\nGE*1*1~\nIEA*1*0001~", "x12");
+    const x12EdiDocument = createDocumentSymbolFixture();
+    x12EdiDocument.separatorsSegment = undefined;
+    x12EdiDocument.interchanges[0].startSegment = undefined;
+
+    stubSymbolRanges(x12Document);
+    stubParsedDocument(x12EdiDocument, EdiType.X12);
+
+    const x12Result = await provider.provideDocumentSymbols(x12Document, EdiMockFactory.createMockCancellationToken()) as vscode.DocumentSymbol[];
+    assert.strictEqual(x12Result.length, 1);
+    assertSymbolsHaveValidRanges(x12Result);
+    assert.strictEqual(x12Result[0].name, "1");
+    assert.strictEqual(x12Result[0].detail, "FunctionalGroup");
+
+    const edifactDocument = EdiMockFactory.createMockDocument("UNG+INVOIC+S+R+DT:1200+1'\nUNH+0001+INVOIC:D:01B'\nUNT+2+0001'\nUNE+1+1'\nUNZ+1+0001'", "edifact");
+    const edifactEdiDocument = createDocumentSymbolFixture();
+    edifactEdiDocument.separatorsSegment = undefined;
+    const edifactInterchange = edifactEdiDocument.interchanges[0];
+    edifactInterchange.startSegment!.id = "UNB";
+    edifactInterchange.startSegment = undefined;
+    edifactInterchange.endSegment = undefined;
+
+    stubSymbolRanges(edifactDocument);
+    stubParsedDocument(edifactEdiDocument, EdiType.EDIFACT);
+
+    const edifactResult = await provider.provideDocumentSymbols(edifactDocument, EdiMockFactory.createMockCancellationToken()) as vscode.DocumentSymbol[];
+    assert.strictEqual(edifactResult.length, 1);
+    assertSymbolsHaveValidRanges(edifactResult);
+    assert.strictEqual(edifactResult[0].name, "1");
+    assert.strictEqual(edifactResult[0].detail, "FunctionalGroup");
+  });
+
+  test("Should return valid symbols without throwing when functional group and transaction set trailers are missing", async () => {
+    const document = EdiMockFactory.createMockDocument("ISA*00~\nGS*IN~\nST*850*0001~\nBEG*00~\nIEA*1*0001~", "x12");
+    const ediDocument = createDocumentSymbolFixture();
+    ediDocument.separatorsSegment = undefined;
+
+    const interchange = ediDocument.interchanges[0];
+    const functionalGroup = interchange.functionalGroups[0];
+    functionalGroup.endSegment = undefined;
+    functionalGroup.transactionSets[0].endSegment = undefined;
+
+    stubSymbolRanges(document);
+    stubParsedDocument(ediDocument, EdiType.X12);
+
+    const result = await provider.provideDocumentSymbols(document, EdiMockFactory.createMockCancellationToken()) as vscode.DocumentSymbol[];
+
+    assert.strictEqual(result.length, 1);
+    assertSymbolsHaveValidRanges(result);
+    const interchangeSymbol = result[0];
+    assert.deepStrictEqual(interchangeSymbol.children.map(child => child.name), ["ISA", "1", "IEA"]);
+
+    const transactionSetSymbol = interchangeSymbol.children[1].children[0];
+    assert.deepStrictEqual(transactionSetSymbol.children.map(child => child.name), ["ST", "PO1Loop1", "BEG"]);
+  });
+
+  test("Should return valid symbols without throwing when functional group header, transaction set header/trailer are missing or transaction set is empty", async () => {
+    const document = EdiMockFactory.createMockDocument("ISA*00~\nBEG*00~\nIEA*1*0001~", "x12");
+    const ediDocument = createDocumentSymbolFixture();
+    ediDocument.separatorsSegment = undefined;
+
+    const interchange = ediDocument.interchanges[0];
+    const functionalGroup = interchange.functionalGroups[0];
+    const transactionSet = functionalGroup.transactionSets[0];
+    functionalGroup.startSegment = undefined;
+    transactionSet.startSegment = undefined;
+    transactionSet.endSegment = undefined;
+    functionalGroup.transactionSets.push(new EdiTransactionSet({ id: "9999" }, functionalGroup));
+
+    stubSymbolRanges(document);
+    stubParsedDocument(ediDocument, EdiType.X12);
+
+    const result = await provider.provideDocumentSymbols(document, EdiMockFactory.createMockCancellationToken()) as vscode.DocumentSymbol[];
+
+    assert.strictEqual(result.length, 1);
+    assertSymbolsHaveValidRanges(result);
+    const interchangeSymbol = result[0];
+    assert.deepStrictEqual(interchangeSymbol.children.map(child => child.name), ["ISA", "00401 850[ID=0001]", "[ID=9999]", "IEA"]);
+    assert.deepStrictEqual(interchangeSymbol.children[1].children.map(child => child.name), ["PO1Loop1", "BEG"]);
+
+    const emptyTransactionSetSymbol = interchangeSymbol.children[2];
+    assert.deepStrictEqual(emptyTransactionSetSymbol.children, []);
+    assert.strictEqual(emptyTransactionSetSymbol.range.start.line, 0);
+    assert.strictEqual(emptyTransactionSetSymbol.range.start.character, 0);
+    assert.strictEqual(emptyTransactionSetSymbol.range.end.line, 0);
+    assert.strictEqual(emptyTransactionSetSymbol.range.end.character, 0);
+  });
+
   test("Should flatten fake interchange and functional group symbols", () => {
     const document = EdiMockFactory.createMockDocument("ST*850*0002~\nSE*2*0002~", "x12");
     const separators = new EdiDocumentSeparators();
@@ -279,6 +418,25 @@ function createDocumentSymbolFixture(): EdiDocument {
 
   ediDocument.interchanges.push(interchange);
   return ediDocument;
+}
+
+function stubParsedDocument(ediDocument: EdiDocument, ediType: string) {
+  (EdiUtils as any).getEdiParser = () => ({
+    parser: {
+      parse: async () => ediDocument,
+    },
+    ediType,
+  });
+}
+
+function assertSymbolsHaveValidRanges(symbols: vscode.DocumentSymbol[]) {
+  for (const symbol of symbols) {
+    assert.ok(symbol.range instanceof vscode.Range);
+    assert.ok(symbol.selectionRange instanceof vscode.Range);
+    const { start, end } = symbol.range;
+    assert.ok(start.line < end.line || (start.line === end.line && start.character <= end.character));
+    assertSymbolsHaveValidRanges(symbol.children ?? []);
+  }
 }
 
 function stubSymbolRanges(document: vscode.TextDocument) {

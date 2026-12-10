@@ -28,23 +28,24 @@ export class DocumentSymbolsEdiProvider implements vscode.DocumentSymbolProvider
     if (interchange.isFake()) {
       return functionalGroupSymbols;
     }
-    const interchangeSegmentRange = EdiUtils.getInterchangeRange(document, interchange);
+    const interchangeSegmentRange = this.getSafeRange(document, interchange.getFirstSegment(), interchange.getLastSegment(), () => EdiUtils.getInterchangeRange(document, interchange));
     const interchangeSymbol = new vscode.DocumentSymbol(
       interchange.getId() ?? "Unknown",
       "Interchange",
       vscode.SymbolKind.Module,
       interchangeSegmentRange,
-      interchangeSegmentRange, 
+      interchangeSegmentRange,
     );
 
-    const startSegmentSymbols = this.getSegmentSymbols(document, interchange.startSegment!);
-    const endSegmentSymbols = this.getSegmentSymbols(document, interchange.endSegment!);
-
-    interchangeSymbol.children = [
-      startSegmentSymbols,
-      ...functionalGroupSymbols,
-      endSegmentSymbols,
-    ];
+    const interchangeSymbolChildren: vscode.DocumentSymbol[] = [];
+    if (interchange.startSegment) {
+      interchangeSymbolChildren.push(this.getSegmentSymbols(document, interchange.startSegment));
+    }
+    interchangeSymbolChildren.push(...functionalGroupSymbols);
+    if (interchange.endSegment) {
+      interchangeSymbolChildren.push(this.getSegmentSymbols(document, interchange.endSegment));
+    }
+    interchangeSymbol.children = interchangeSymbolChildren;
 
     return [interchangeSymbol];
   }
@@ -55,7 +56,7 @@ export class DocumentSymbolsEdiProvider implements vscode.DocumentSymbolProvider
       return transactionSetSymbols;
     }
 
-    const functionalGroupSegmentRange = EdiUtils.getFunctionalGroupRange(document, functionalGroup);
+    const functionalGroupSegmentRange = this.getSafeRange(document, functionalGroup.getFirstSegment(), functionalGroup.getLastSegment(), () => EdiUtils.getFunctionalGroupRange(document, functionalGroup));
     const functionalGroupSymbol = new vscode.DocumentSymbol(
       functionalGroup.getId() ?? "Unknown",
       "FunctionalGroup",
@@ -69,7 +70,7 @@ export class DocumentSymbolsEdiProvider implements vscode.DocumentSymbolProvider
   }
 
   getTransactionSetSymbols(document: vscode.TextDocument, transactionSet: EdiTransactionSet): vscode.DocumentSymbol {
-    const transactionSetSegmentRange = EdiUtils.getTransactionSetRange(document, transactionSet);
+    const transactionSetSegmentRange = this.getSafeRange(document, transactionSet.getFirstSegment(), transactionSet.getLastSegment(), () => EdiUtils.getTransactionSetRange(document, transactionSet));
     const transactionSetSymbol = new vscode.DocumentSymbol(
       `${transactionSet.getFormattedReleaseAndSchemaString()}[ID=${transactionSet.getId() ?? "Unknown"}]`,
       "TransactionSet",
@@ -95,7 +96,7 @@ export class DocumentSymbolsEdiProvider implements vscode.DocumentSymbolProvider
     );
 
     if (segment.isLoop()) {
-      const loopSegmentsSymbols = segment.Loop!.map(s => this.getSegmentSymbols(document, s));
+      const loopSegmentsSymbols = (segment.Loop ?? []).map(s => this.getSegmentSymbols(document, s));
       segmentSymbol.children = loopSegmentsSymbols;
     } else {
       const elementSymbols = segment?.elements?.map(element => this.getElementSymbols(document, element));
@@ -132,6 +133,19 @@ export class DocumentSymbolsEdiProvider implements vscode.DocumentSymbolProvider
     return elementSymbol;
   }
   
+  private getSafeRange(document: vscode.TextDocument, firstSegment: EdiSegment | undefined, lastSegment: EdiSegment | undefined, rangeFactory: () => vscode.Range): vscode.Range {
+    if (firstSegment && lastSegment) {
+      return rangeFactory();
+    }
+
+    const anchorSegment = firstSegment ?? lastSegment;
+    if (anchorSegment) {
+      return EdiUtils.getSegmentRange(document, anchorSegment);
+    }
+
+    return new vscode.Range(0, 0, 0, 0);
+  }
+
   registerFunctions(): vscode.Disposable[] {
     return [
       vscode.languages.registerDocumentSymbolProvider({ language: EdiType.X12 }, this),
