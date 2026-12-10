@@ -121,6 +121,52 @@ suite("HighlightEdiProvider Test Suite", () => {
     assert.deepStrictEqual(result[0].range, new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 3)));
   });
 
+  test("Should highlight element inside a loop", async () => {
+    const { document, loopSegment } = createLoopHighlightFixture();
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {
+        parse: async () => ({
+          getSegments: (withoutLoop?: boolean) => loopSegment.getSegments(withoutLoop),
+        }),
+      },
+      ediType: EdiType.X12,
+    });
+
+    const result = await provider.provideDocumentHighlights(
+      document,
+      new vscode.Position(0, 7),
+      EdiMockFactory.createMockCancellationToken(),
+    );
+
+    assert.ok(result);
+    assert.strictEqual(result.length, 1);
+    assert.deepStrictEqual(result[0].range, new vscode.Range(new vscode.Position(0, 5), new vscode.Position(0, 10)));
+    assert.strictEqual(result[0].kind, vscode.DocumentHighlightKind.Read);
+  });
+
+  test("Should highlight segment id inside a loop", async () => {
+    const { document, loopSegment } = createLoopHighlightFixture();
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {
+        parse: async () => ({
+          getSegments: (withoutLoop?: boolean) => loopSegment.getSegments(withoutLoop),
+        }),
+      },
+      ediType: EdiType.X12,
+    });
+
+    const result = await provider.provideDocumentHighlights(
+      document,
+      new vscode.Position(0, 12),
+      EdiMockFactory.createMockCancellationToken(),
+    );
+
+    assert.ok(result);
+    assert.strictEqual(result.length, 1);
+    assert.deepStrictEqual(result[0].range, new vscode.Range(new vscode.Position(0, 11), new vscode.Position(0, 14)));
+    assert.strictEqual(result[0].kind, vscode.DocumentHighlightKind.Read);
+  });
+
   test("Should register highlight providers for x12, edifact and vda", () => {
     const registeredLanguages: string[] = [];
     vscode.languages.registerDocumentHighlightProvider = (
@@ -141,3 +187,26 @@ suite("HighlightEdiProvider Test Suite", () => {
     assert.deepStrictEqual(registeredLanguages, [EdiType.X12, EdiType.EDIFACT, EdiType.VDA]);
   });
 });
+
+function createLoopHighlightFixture() {
+  const content = "N1*BY*ACME~REF*ZZ~";
+  const document = EdiMockFactory.createMockDocument(content, "x12");
+
+  const n1Segment = new EdiSegment("N1", 0, 10, 11, "~");
+  n1Segment.elements = [
+    new EdiElement(n1Segment, ElementType.dataElement, 2, 4, "*", "N1", 0, "01"),
+    new EdiElement(n1Segment, ElementType.dataElement, 5, 9, "*", "N1", 0, "02"),
+  ];
+
+  const refSegment = new EdiSegment("REF", 11, 17, 7, "~");
+  refSegment.elements = [
+    new EdiElement(refSegment, ElementType.dataElement, 3, 5, "*", "REF", refSegment.startIndex, "01"),
+  ];
+
+  const loopSegment = new EdiSegment("N1Loop", n1Segment.startIndex, refSegment.endIndex, content.length, "~");
+  loopSegment.Loop = [n1Segment, refSegment];
+  n1Segment.parentSegment = loopSegment;
+  refSegment.parentSegment = loopSegment;
+
+  return { content, document, loopSegment, n1Segment, refSegment };
+}

@@ -11,7 +11,7 @@ export class HighlightEdiProvider implements vscode.DocumentHighlightProvider, I
     if (!ediDocument) {
       return;
     }
-    const segments = ediDocument.getSegments();
+    const segments = ediDocument.getSegments(true);
     const realPosition = document.offsetAt(new vscode.Position(position.line, position.character));
 
     const selectedSegment = segments.find(x => realPosition >= x.startIndex && realPosition <= (x.endIndex + 1));
