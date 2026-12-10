@@ -397,6 +397,177 @@ suite("EdiDecorationsBeforeLineProvider Test Suite", () => {
     disposables.forEach(disposable => disposable.dispose());
     assert.strictEqual(decorationTypeDisposeCount, 1);
   });
+
+  test("Should not set decorations when disposed while parsing is in flight", async () => {
+    const document = EdiMockFactory.createMockDocument("PO1~\nREF~", "x12");
+    const editor = createMockEditor(document);
+    const segment = new EdiSegment("REF", 5, 8, 4, "~");
+    let resolveParse!: (value: { getSegments: () => EdiSegment[] }) => void;
+    const parsePromise = new Promise<{ getSegments: () => EdiSegment[] }>((resolve) => {
+      resolveParse = resolve;
+    });
+
+    setActiveTextEditor(editor);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.formatting.indentSegmentsInLoop]: true,
+    });
+    (EdiUtils as any).getParsedEdiDocument = () => parsePromise;
+    (EdiUtils as any).isOnlySegmentInLine = () => true;
+    (EdiUtils as any).getSegmentRange = () => new vscode.Range(1, 0, 1, 4);
+
+    const refreshPromise = provider.refreshDecorations(document, editor);
+    provider.dispose();
+    const callsAfterDispose = editor.decorationCalls.length;
+    assert.strictEqual(callsAfterDispose, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, []);
+
+    resolveParse({ getSegments: () => [segment] });
+    await refreshPromise;
+
+    assert.strictEqual(editor.decorationCalls.length, callsAfterDispose);
+
+    (provider as any).setDecorations([{ range: new vscode.Range(1, 0, 1, 4) }], editor);
+    (provider as any).clearDecorations(editor);
+    assert.strictEqual(editor.decorationCalls.length, callsAfterDispose);
+  });
+
+  test("Should not re-apply decorations when indentSegmentsInLoop is disabled while parsing is in flight", async () => {
+    const document = EdiMockFactory.createMockDocument("PO1~\nREF~", "x12");
+    const editor = createMockEditor(document);
+    const segment = new EdiSegment("REF", 5, 8, 4, "~");
+    let resolveParse!: (value: { getSegments: () => EdiSegment[] }) => void;
+    const parsePromise = new Promise<{ getSegments: () => EdiSegment[] }>((resolve) => {
+      resolveParse = resolve;
+    });
+    let configurationListener: ((event: vscode.ConfigurationChangeEvent) => Promise<void>) | undefined;
+    let indentSegmentsInLoop = true;
+
+    setActiveTextEditor(editor);
+    setVisibleTextEditors([]);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.formatting.indentSegmentsInLoop]: indentSegmentsInLoop,
+    });
+    (EdiUtils as any).isDocumentSupported = (currentDocument?: vscode.TextDocument | null) => currentDocument?.languageId === "x12";
+    (EdiUtils as any).getParsedEdiDocument = () => parsePromise;
+    (EdiUtils as any).isOnlySegmentInLine = () => true;
+    (EdiUtils as any).getSegmentRange = () => new vscode.Range(1, 0, 1, 4);
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (event: vscode.ConfigurationChangeEvent) => Promise<void>) => {
+      configurationListener = listener;
+      return { dispose: () => {} };
+    };
+    (vscode.workspace as any).onDidChangeTextDocument = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidCloseTextDocument = () => ({ dispose: () => {} });
+    (vscode.window as any).onDidChangeActiveTextEditor = () => ({ dispose: () => {} });
+    (vscode.window as any).onDidChangeVisibleTextEditors = () => ({ dispose: () => {} });
+
+    const disposables = provider.registerDecorations();
+    setVisibleTextEditors([editor]);
+    assert.ok(configurationListener);
+
+    const refreshPromise = provider.refreshDecorations(document, editor);
+    indentSegmentsInLoop = false;
+    await configurationListener!({
+      affectsConfiguration: (section: string) => section === constants.configuration.ediSupport,
+    } as vscode.ConfigurationChangeEvent);
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, []);
+
+    resolveParse({ getSegments: () => [segment] });
+    await refreshPromise;
+
+    assert.strictEqual(editor.decorationCalls.length, 1);
+    assert.deepStrictEqual(editor.decorationCalls[0].decorations, []);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
+
+  test("Should not surface unhandled rejection when fire-and-forget refresh parsing fails", async () => {
+    const document = EdiMockFactory.createMockDocument("PO1~", "x12");
+    const editor = createMockEditor(document);
+    let activeEditorListener: ((editor: vscode.TextEditor | undefined) => Promise<void>) | undefined;
+    const rejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      rejections.push(reason);
+    };
+
+    setActiveTextEditor(editor);
+    setVisibleTextEditors([editor]);
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.formatting.indentSegmentsInLoop]: true,
+    });
+    (EdiUtils as any).isDocumentSupported = (currentDocument?: vscode.TextDocument | null) => currentDocument?.languageId === "x12";
+    (EdiUtils as any).getParsedEdiDocument = async () => {
+      throw new Error("parse failed");
+    };
+    (vscode.workspace as any).onDidChangeConfiguration = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeTextDocument = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidCloseTextDocument = () => ({ dispose: () => {} });
+    (vscode.window as any).onDidChangeActiveTextEditor = (listener: (editor: vscode.TextEditor | undefined) => Promise<void>) => {
+      activeEditorListener = listener;
+      return { dispose: () => {} };
+    };
+    (vscode.window as any).onDidChangeVisibleTextEditors = () => ({ dispose: () => {} });
+
+    process.on("unhandledRejection", onUnhandledRejection);
+    try {
+      const disposables = provider.registerDecorations();
+      assert.ok(activeEditorListener);
+      activeEditorListener!(editor);
+      await sleep(50);
+      assert.deepStrictEqual(rejections, []);
+      disposables.forEach(disposable => disposable.dispose());
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandledRejection);
+    }
+  });
+
+  test("Should not check document support for text changes in documents that are not visible", async () => {
+    const debouncedProvider = new EdiDecorationsBeforeLineProvider(25);
+    const visibleDocument = EdiMockFactory.createMockDocument("PO1~", "x12");
+    const visibleEditor = createMockEditor(visibleDocument);
+    const hiddenDocument = EdiMockFactory.createMockDocument("output log", "plaintext");
+    let textDocumentListener: ((event: vscode.TextDocumentChangeEvent) => void) | undefined;
+    let isDocumentSupportedCalls = 0;
+    let getTextCalls = 0;
+    const refreshed: Array<{ document: vscode.TextDocument; editor?: vscode.TextEditor }> = [];
+    (hiddenDocument as any).getText = () => {
+      getTextCalls++;
+      return "output log";
+    };
+
+    setActiveTextEditor(visibleEditor);
+    setVisibleTextEditors([visibleEditor]);
+    (EdiUtils as any).isDocumentSupported = (currentDocument?: vscode.TextDocument | null) => {
+      isDocumentSupportedCalls++;
+      return currentDocument?.languageId === "x12";
+    };
+    (vscode.workspace as any).onDidChangeConfiguration = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeTextDocument = (listener: (event: vscode.TextDocumentChangeEvent) => void) => {
+      textDocumentListener = listener;
+      return { dispose: () => {} };
+    };
+    (vscode.workspace as any).onDidCloseTextDocument = () => ({ dispose: () => {} });
+    (vscode.window as any).onDidChangeActiveTextEditor = () => ({ dispose: () => {} });
+    (vscode.window as any).onDidChangeVisibleTextEditors = () => ({ dispose: () => {} });
+    debouncedProvider.refreshDecorations = async (currentDocument: vscode.TextDocument, currentEditor?: vscode.TextEditor) => {
+      refreshed.push({ document: currentDocument, editor: currentEditor });
+    };
+
+    const disposables = debouncedProvider.registerDecorations();
+    assert.ok(textDocumentListener);
+    isDocumentSupportedCalls = 0;
+    getTextCalls = 0;
+    refreshed.length = 0;
+
+    textDocumentListener!({ document: hiddenDocument, contentChanges: [{}] } as unknown as vscode.TextDocumentChangeEvent);
+    await sleep(60);
+
+    assert.strictEqual(isDocumentSupportedCalls, 0);
+    assert.strictEqual(getTextCalls, 0);
+    assert.deepStrictEqual(refreshed, []);
+
+    disposables.forEach(disposable => disposable.dispose());
+  });
 });
 
 function setActiveTextEditor(editor: vscode.TextEditor | undefined): void {

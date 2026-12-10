@@ -5,6 +5,7 @@ import { EdiDecorationsProviderBase } from "./ediDecorationsProviderBase";
 
 export class EdiDecorationsBeforeLineProvider extends EdiDecorationsProviderBase {
   private readonly debounceMs: number;
+  private configGeneration = 0;
 
   constructor(debounceMs: number = 150) {
     super();
@@ -20,6 +21,10 @@ export class EdiDecorationsBeforeLineProvider extends EdiDecorationsProviderBase
   });
 
   async refreshDecorations(document: vscode.TextDocument, editor?: vscode.TextEditor): Promise<void> {
+    if (this.isDisposed) {
+      return;
+    }
+
     if (editor && editor.document !== document) {
       return;
     }
@@ -31,8 +36,9 @@ export class EdiDecorationsBeforeLineProvider extends EdiDecorationsProviderBase
     }
 
     const documentVersion = document.version;
+    const configGeneration = this.configGeneration;
     const ediDocument = await EdiUtils.getParsedEdiDocument(document);
-    if (document.version !== documentVersion || (editor && editor.document !== document)) {
+    if (this.isDisposed || this.configGeneration !== configGeneration || document.version !== documentVersion || (editor && editor.document !== document)) {
       return;
     }
 
@@ -59,17 +65,21 @@ export class EdiDecorationsBeforeLineProvider extends EdiDecorationsProviderBase
   registerDecorations(): vscode.Disposable[] {
     const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+    const runRefresh = (document: vscode.TextDocument, editor?: vscode.TextEditor): void => {
+      void this.refreshDecorations(document, editor).catch(() => undefined);
+    };
+
     const refreshEditors = async (editors: readonly vscode.TextEditor[]): Promise<void> => {
       for (const editor of editors) {
         if (EdiUtils.isDocumentSupported(editor.document)) {
-          await this.refreshDecorations(editor.document, editor);
+          await this.refreshDecorations(editor.document, editor).catch(() => undefined);
         }
       }
     };
 
     for (const editor of vscode.window.visibleTextEditors ?? []) {
       if (EdiUtils.isDocumentSupported(editor.document)) {
-        void this.refreshDecorations(editor.document, editor);
+        runRefresh(editor.document, editor);
       }
     }
 
@@ -79,15 +89,26 @@ export class EdiDecorationsBeforeLineProvider extends EdiDecorationsProviderBase
           return;
         }
 
+        this.configGeneration++;
+
         const visibleTextEditors = vscode.window.visibleTextEditors ?? [];
         if (visibleTextEditors.length > 0) {
-          await refreshEditors(visibleTextEditors);
+          await refreshEditors(visibleTextEditors).catch(() => undefined);
         } else if (vscode.window.activeTextEditor) {
-          await refreshEditors([vscode.window.activeTextEditor]);
+          await refreshEditors([vscode.window.activeTextEditor]).catch(() => undefined);
         }
       }),
       vscode.workspace.onDidChangeTextDocument((e) => {
-        if (e.contentChanges.length === 0 || !EdiUtils.isDocumentSupported(e.document)) {
+        if (e.contentChanges.length === 0) {
+          return;
+        }
+
+        const matchingEditors = (vscode.window.visibleTextEditors ?? []).filter((editor) => editor.document === e.document);
+        if (matchingEditors.length === 0) {
+          return;
+        }
+
+        if (!EdiUtils.isDocumentSupported(e.document)) {
           return;
         }
 
@@ -101,7 +122,7 @@ export class EdiDecorationsBeforeLineProvider extends EdiDecorationsProviderBase
           debounceTimers.delete(uriKey);
           for (const editor of vscode.window.visibleTextEditors ?? []) {
             if (editor.document === e.document && EdiUtils.isDocumentSupported(editor.document)) {
-              void this.refreshDecorations(editor.document, editor);
+              runRefresh(editor.document, editor);
             }
           }
         }, this.debounceMs);
@@ -120,10 +141,10 @@ export class EdiDecorationsBeforeLineProvider extends EdiDecorationsProviderBase
           return;
         }
 
-        await this.refreshDecorations(e.document, e);
+        await this.refreshDecorations(e.document, e).catch(() => undefined);
       }),
       vscode.window.onDidChangeVisibleTextEditors(async (editors) => {
-        await refreshEditors(editors);
+        await refreshEditors(editors).catch(() => undefined);
       }),
       {
         dispose: () => {
