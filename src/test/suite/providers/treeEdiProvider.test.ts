@@ -229,33 +229,59 @@ suite("TreeEdiProvider Test Suite", () => {
     assert.strictEqual(refreshCount, 1);
   });
 
-  test("Should register tree view and listeners", () => {
+  test("Should register tree view and listeners and return all disposables for disposal", () => {
     let activeEditorListenerRegistered = false;
     let textDocumentListenerRegistered = false;
     let createTreeViewCalled = false;
+    let activeEditorDisposed = false;
+    let textDocumentDisposed = false;
+    let treeViewDisposed = false;
+    let emitterDisposed = false;
+
+    const activeTextEditorDisposable = { dispose: () => { activeEditorDisposed = true; } };
+    const textDocumentDisposable = { dispose: () => { textDocumentDisposed = true; } };
+    const treeViewDisposable = { dispose: () => { treeViewDisposed = true; } };
 
     (vscode.window as any).onDidChangeActiveTextEditor = () => {
       activeEditorListenerRegistered = true;
-      return { dispose: () => {} };
+      return activeTextEditorDisposable;
     };
     (vscode.workspace as any).onDidChangeTextDocument = () => {
       textDocumentListenerRegistered = true;
-      return { dispose: () => {} };
+      return textDocumentDisposable;
     };
     vscode.window.createTreeView = (viewId: string, options: vscode.TreeViewOptions<any>) => {
       createTreeViewCalled = true;
       assert.strictEqual(viewId, constants.explorers.treeExplorerId);
       assert.strictEqual(options.treeDataProvider, provider);
       assert.strictEqual(options.showCollapseAll, true);
-      return { dispose: () => {} } as vscode.TreeView<any>;
+      return treeViewDisposable as unknown as vscode.TreeView<any>;
+    };
+
+    const emitter = (provider as any)._onDidChangeTreeData;
+    const originalEmitterDispose = emitter.dispose.bind(emitter);
+    emitter.dispose = () => {
+      emitterDisposed = true;
+      originalEmitterDispose();
     };
 
     const result = provider.registerFunctions();
 
-    assert.strictEqual(result.length, 1);
+    assert.strictEqual(result.length, 4);
+    assert.ok(result.includes(treeViewDisposable as unknown as vscode.Disposable));
+    assert.ok(result.includes(emitter));
+    assert.ok(result.includes(activeTextEditorDisposable));
+    assert.ok(result.includes(textDocumentDisposable));
     assert.strictEqual(createTreeViewCalled, true);
     assert.strictEqual(activeEditorListenerRegistered, true);
     assert.strictEqual(textDocumentListenerRegistered, true);
+
+    result.forEach(disposable => disposable.dispose());
+
+    assert.strictEqual(treeViewDisposed, true);
+    assert.strictEqual(emitterDisposed, true);
+    assert.strictEqual(activeEditorDisposed, true);
+    assert.strictEqual(textDocumentDisposed, true);
   });
 });
 

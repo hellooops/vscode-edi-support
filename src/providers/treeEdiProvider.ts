@@ -368,14 +368,17 @@ export class TreeEdiProvider implements vscode.TreeDataProvider<TreeItemElement>
   }
 
   public registerFunctions(): vscode.Disposable[] {
-    vscode.window.onDidChangeActiveTextEditor(e => this.onTextChange(e));
-    vscode.workspace.onDidChangeTextDocument(e => this.onTextChange(e));
+    const activeTextEditorDisposable = vscode.window.onDidChangeActiveTextEditor(e => this.onTextChange(e));
+    const textDocumentDisposable = vscode.workspace.onDidChangeTextDocument(e => this.onTextChange(e));
 
     return [
       vscode.window.createTreeView(constants.explorers.treeExplorerId, {
         treeDataProvider: this,
         showCollapseAll: true,
       }),
+      this._onDidChangeTreeData,
+      activeTextEditorDisposable,
+      textDocumentDisposable,
     ];
   }
 }
