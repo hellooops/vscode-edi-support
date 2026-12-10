@@ -4,12 +4,16 @@ import { onMounted, onUnmounted } from "vue";
 type MessageEventCallback = (data: Vcm["data"]) => void;
 
 function useEvent(eventName: string, func: (event: any) => void) {
-  let eventListener: any;
+  let attached = false;
   onMounted(() => {
-    eventListener = window.addEventListener(eventName, func);
+    window.addEventListener(eventName, func);
+    attached = true;
   });
   onUnmounted(() => {
-    eventListener && window.removeEventListener(eventName, eventListener);
+    if (attached) {
+      window.removeEventListener(eventName, func);
+      attached = false;
+    }
   });
 }
 
@@ -29,9 +33,9 @@ export default function useVcm() {
 
   function onReceiveMessage(vcmName: string, callback: MessageEventCallback) {
     useEvent("message", (event) => {
-      const vcm = event.data as Vcm;
-      if (vcmName === vcm.name) {
-        callback && callback(vcm.data);
+      const vcm = event?.data as Partial<Vcm> | null | undefined;
+      if (vcm && vcmName === vcm.name) {
+        callback?.(vcm.data as Vcm["data"]);
       }
     });
   }
