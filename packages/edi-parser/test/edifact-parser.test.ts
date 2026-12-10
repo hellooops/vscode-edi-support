@@ -314,8 +314,125 @@ suite("edi-parser edifact parser", () => {
     assert.strictEqual(escapedPlusSegment.elements.length, 1);
     assert.strictEqual(escapedPlusSegment.elements[0].value, "?+NEXT");
   });
+
+  test("should not throw on orphan UNT at document start", async () => {
+    const document = await parseEdifact("UNT+2+1'");
+    const transactionSet = document!.interchanges[0].functionalGroups[0].transactionSets[0];
+
+    assert.deepStrictEqual(document!.getSegments(true).map((segment) => segment.id), ["UNT"]);
+    assert.strictEqual(document!.interchanges[0].startSegment, undefined);
+    assert.strictEqual(document!.interchanges[0].functionalGroups[0].startSegment, undefined);
+    assert.strictEqual(transactionSet.startSegment, undefined);
+    assert.strictEqual(transactionSet.endSegment!.id, "UNT");
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("UNT+2+1'"));
+  });
+
+  test("should not throw on orphan UNE at document start", async () => {
+    const document = await parseEdifact("UNE+1+1'");
+    const functionalGroup = document!.interchanges[0].functionalGroups[0];
+
+    assert.deepStrictEqual(document!.getSegments(true).map((segment) => segment.id), ["UNE"]);
+    assert.strictEqual(document!.interchanges[0].startSegment, undefined);
+    assert.strictEqual(functionalGroup.startSegment, undefined);
+    assert.strictEqual(functionalGroup.transactionSets.length, 0);
+    assert.strictEqual(functionalGroup.endSegment!.id, "UNE");
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("UNE+1+1'"));
+  });
+
+  test("should not throw on orphan UNZ at document start", async () => {
+    const document = await parseEdifact("UNZ+1+1'");
+    const interchange = document!.interchanges[0];
+
+    assert.deepStrictEqual(document!.getSegments(true).map((segment) => segment.id), ["UNZ"]);
+    assert.strictEqual(document!.interchanges.length, 1);
+    assert.strictEqual(interchange.startSegment, undefined);
+    assert.strictEqual(interchange.functionalGroups.length, 0);
+    assert.strictEqual(interchange.endSegment!.id, "UNZ");
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("UNZ+1+1'"));
+  });
+
+  test("should preserve duplicate UNT without overwriting the original transaction set trailer", async () => {
+    const document = await parseEdifact(
+      createGroupedEdifactDocument().replace("UNT+3+001'", "UNT+3+001'\nUNT+9+999'"),
+    );
+    const functionalGroup = document!.interchanges[0].functionalGroups[0];
+    const untSegments = document!.getSegments(true).filter((segment) => segment.id === "UNT");
+
+    assert.deepStrictEqual(
+      document!.getSegments(true).map((segment) => segment.id),
+      ["UNA", "UNB", "UNG", "UNH", "BGM", "UNT", "UNT", "UNE", "UNZ"],
+    );
+    assert.deepStrictEqual(untSegments.map((segment) => segment.elements[0].value), ["3", "9"]);
+    assert.deepStrictEqual(untSegments.map((segment) => segment.elements[1].value), ["001", "999"]);
+    assert.strictEqual(functionalGroup.transactionSets.length, 2);
+    assert.strictEqual(functionalGroup.transactionSets[0].endSegment, untSegments[0]);
+    assert.strictEqual(functionalGroup.transactionSets[0].endSegment!.elements[1].value, "001");
+    assert.strictEqual(functionalGroup.transactionSets[1].startSegment, undefined);
+    assert.strictEqual(functionalGroup.transactionSets[1].endSegment, untSegments[1]);
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("UNT+3+001'"));
+    assert.ok(document!.toString().includes("UNT+9+999'"));
+  });
+
+  test("should preserve duplicate UNE without overwriting the original functional group trailer", async () => {
+    const document = await parseEdifact(
+      createGroupedEdifactDocument().replace("UNE+1+1'", "UNE+1+1'\nUNE+9+999'"),
+    );
+    const interchange = document!.interchanges[0];
+    const uneSegments = document!.getSegments(true).filter((segment) => segment.id === "UNE");
+
+    assert.deepStrictEqual(
+      document!.getSegments(true).map((segment) => segment.id),
+      ["UNA", "UNB", "UNG", "UNH", "BGM", "UNT", "UNE", "UNE", "UNZ"],
+    );
+    assert.strictEqual(interchange.functionalGroups.length, 2);
+    assert.strictEqual(interchange.functionalGroups[0].endSegment, uneSegments[0]);
+    assert.strictEqual(interchange.functionalGroups[0].endSegment!.elements[1].value, "1");
+    assert.strictEqual(interchange.functionalGroups[1].startSegment, undefined);
+    assert.strictEqual(interchange.functionalGroups[1].isFake(), true);
+    assert.strictEqual(interchange.functionalGroups[1].endSegment, uneSegments[1]);
+    assert.deepStrictEqual(uneSegments.map((segment) => segment.elements[0].value), ["1", "9"]);
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("UNE+1+1'"));
+    assert.ok(document!.toString().includes("UNE+9+999'"));
+  });
+
+  test("should preserve duplicate UNZ without overwriting the original interchange trailer", async () => {
+    const document = await parseEdifact(`${createGroupedEdifactDocument()}\nUNZ+9+000002'`);
+    const unzSegments = document!.getSegments(true).filter((segment) => segment.id === "UNZ");
+
+    assert.deepStrictEqual(
+      document!.getSegments(true).map((segment) => segment.id),
+      ["UNA", "UNB", "UNG", "UNH", "BGM", "UNT", "UNE", "UNZ", "UNZ"],
+    );
+    assert.strictEqual(document!.interchanges.length, 2);
+    assert.strictEqual(document!.interchanges[0].endSegment, unzSegments[0]);
+    assert.strictEqual(document!.interchanges[0].endSegment!.elements[1].value, "0001");
+    assert.strictEqual(document!.interchanges[1].startSegment, undefined);
+    assert.strictEqual(document!.interchanges[1].endSegment, unzSegments[1]);
+    assert.deepStrictEqual(unzSegments.map((segment) => segment.elements[1].value), ["0001", "000002"]);
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("UNZ+1+0001'"));
+    assert.ok(document!.toString().includes("UNZ+9+000002'"));
+  });
 });
 
 async function parseEdifact(text: string, options: ConstructorParameters<typeof EdifactParser>[1] = {}) {
   return await new EdifactParser(text, options).parse();
+}
+
+function createGroupedEdifactDocument(): string {
+  return [
+    "UNA:+.?*'",
+    "UNB+UNOA:2+SENDER:14+RECEIVER:14+140407:0910+0001'",
+    "UNG+ORDERS+SENDER:14+RECEIVER:14+140407:0910+1'",
+    "UNH+001+ORDERS:D:96A:UN'",
+    "BGM+220+PO1+9'",
+    "UNT+3+001'",
+    "UNE+1+1'",
+    "UNZ+1+0001'",
+  ].join("\n");
 }

@@ -337,6 +337,110 @@ suite("edi-parser x12 parser", () => {
     assert.strictEqual(new X12Parser(createX12PurchaseOrderDocument("\r")).getMessageSeparators().segmentSeparator, "~");
     assert.strictEqual(noTrailingNewlineDocument!.getSegments(true).at(-1)!.id, "IEA");
   });
+
+  test("should not throw on orphan SE at document start", async () => {
+    const document = await parseX12("SE*2*0001~");
+    const transactionSet = document!.interchanges[0].functionalGroups[0].transactionSets[0];
+
+    assert.deepStrictEqual(document!.getSegments(true).map((segment) => segment.id), ["SE"]);
+    assert.strictEqual(document!.interchanges[0].startSegment, undefined);
+    assert.strictEqual(document!.interchanges[0].functionalGroups[0].startSegment, undefined);
+    assert.strictEqual(transactionSet.startSegment, undefined);
+    assert.strictEqual(transactionSet.endSegment!.id, "SE");
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("SE*2*0001~"));
+  });
+
+  test("should not throw on orphan GE at document start", async () => {
+    const document = await parseX12("GE*1*1~");
+    const functionalGroup = document!.interchanges[0].functionalGroups[0];
+
+    assert.deepStrictEqual(document!.getSegments(true).map((segment) => segment.id), ["GE"]);
+    assert.strictEqual(document!.interchanges[0].startSegment, undefined);
+    assert.strictEqual(functionalGroup.startSegment, undefined);
+    assert.strictEqual(functionalGroup.transactionSets.length, 0);
+    assert.strictEqual(functionalGroup.endSegment!.id, "GE");
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("GE*1*1~"));
+  });
+
+  test("should not throw on orphan IEA at document start", async () => {
+    const document = await parseX12("IEA*1*000000001~");
+    const interchange = document!.interchanges[0];
+
+    assert.deepStrictEqual(document!.getSegments(true).map((segment) => segment.id), ["IEA"]);
+    assert.strictEqual(document!.interchanges.length, 1);
+    assert.strictEqual(interchange.startSegment, undefined);
+    assert.strictEqual(interchange.functionalGroups.length, 0);
+    assert.strictEqual(interchange.endSegment!.id, "IEA");
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("IEA*1*000000001~"));
+  });
+
+  test("should preserve duplicate SE without overwriting the original transaction set trailer", async () => {
+    const document = await parseX12(
+      createX12PurchaseOrderDocument().replace("SE*4*0001~", "SE*4*0001~\nSE*99*9999~"),
+    );
+    const functionalGroup = document!.interchanges[0].functionalGroups[0];
+    const seSegments = document!.getSegments(true).filter((segment) => segment.id === "SE");
+
+    assert.deepStrictEqual(
+      document!.getSegments(true).map((segment) => segment.id),
+      ["ISA", "GS", "ST", "BEG", "DTM", "SE", "SE", "GE", "IEA"],
+    );
+    assert.deepStrictEqual(seSegments.map((segment) => segment.elements[0].value), ["4", "99"]);
+    assert.deepStrictEqual(seSegments.map((segment) => segment.elements[1].value), ["0001", "9999"]);
+    assert.strictEqual(functionalGroup.transactionSets.length, 2);
+    assert.strictEqual(functionalGroup.transactionSets[0].endSegment, seSegments[0]);
+    assert.strictEqual(functionalGroup.transactionSets[0].endSegment!.elements[1].value, "0001");
+    assert.strictEqual(functionalGroup.transactionSets[1].startSegment, undefined);
+    assert.strictEqual(functionalGroup.transactionSets[1].endSegment, seSegments[1]);
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("SE*4*0001~"));
+    assert.ok(document!.toString().includes("SE*99*9999~"));
+  });
+
+  test("should preserve duplicate GE without overwriting the original functional group trailer", async () => {
+    const document = await parseX12(
+      createX12PurchaseOrderDocument().replace("GE*1*1~", "GE*1*1~\nGE*9*9999~"),
+    );
+    const interchange = document!.interchanges[0];
+    const geSegments = document!.getSegments(true).filter((segment) => segment.id === "GE");
+
+    assert.deepStrictEqual(
+      document!.getSegments(true).map((segment) => segment.id),
+      ["ISA", "GS", "ST", "BEG", "DTM", "SE", "GE", "GE", "IEA"],
+    );
+    assert.strictEqual(interchange.functionalGroups.length, 2);
+    assert.strictEqual(interchange.functionalGroups[0].endSegment, geSegments[0]);
+    assert.strictEqual(interchange.functionalGroups[0].endSegment!.elements[1].value, "1");
+    assert.strictEqual(interchange.functionalGroups[1].startSegment, undefined);
+    assert.strictEqual(interchange.functionalGroups[1].isFake(), true);
+    assert.strictEqual(interchange.functionalGroups[1].endSegment, geSegments[1]);
+    assert.deepStrictEqual(geSegments.map((segment) => segment.elements[0].value), ["1", "9"]);
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("GE*1*1~"));
+    assert.ok(document!.toString().includes("GE*9*9999~"));
+  });
+
+  test("should preserve duplicate IEA without overwriting the original interchange trailer", async () => {
+    const document = await parseX12(`${createX12PurchaseOrderDocument()}\nIEA*9*000000002~`);
+    const ieaSegments = document!.getSegments(true).filter((segment) => segment.id === "IEA");
+
+    assert.deepStrictEqual(
+      document!.getSegments(true).map((segment) => segment.id),
+      ["ISA", "GS", "ST", "BEG", "DTM", "SE", "GE", "IEA", "IEA"],
+    );
+    assert.strictEqual(document!.interchanges.length, 2);
+    assert.strictEqual(document!.interchanges[0].endSegment, ieaSegments[0]);
+    assert.strictEqual(document!.interchanges[0].endSegment!.elements[1].value, "000000001");
+    assert.strictEqual(document!.interchanges[1].startSegment, undefined);
+    assert.strictEqual(document!.interchanges[1].endSegment, ieaSegments[1]);
+    assert.deepStrictEqual(ieaSegments.map((segment) => segment.elements[1].value), ["000000001", "000000002"]);
+    assert.ok(Array.isArray(document!.getErrors()));
+    assert.ok(document!.toString().includes("IEA*1*000000001~"));
+    assert.ok(document!.toString().includes("IEA*9*000000002~"));
+  });
 });
 
 function normalizeCommentContent(comment: { content: string }): string {

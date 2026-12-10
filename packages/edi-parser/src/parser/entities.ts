@@ -709,6 +709,7 @@ export class EdiFunctionalGroup implements EdiObjectConvertible<EdiFunctionalGro
   }
 
   endTransactionSet(endSegment: EdiSegment): EdiTransactionSet {
+    this.ensureActiveTransactionSet();
     this.hasActiveTransactionSet = false;
     endSegment.functionalGroupParent = this;
     const activeTransactionSet = this.getActiveTransactionSet();
@@ -926,6 +927,7 @@ export class EdiInterchange implements EdiObjectConvertible<EdiInterchangeObject
   }
 
   endFunctionalGroup(endSegment: EdiSegment): EdiFunctionalGroup {
+    this.ensureActiveFunctionalGroup();
     this.hasActiveFunctionalGroup = false;
     endSegment.interchangeParent = this;
     const activeFunctionalGroup = this.getActiveFunctionalGroup();
@@ -939,6 +941,7 @@ export class EdiInterchange implements EdiObjectConvertible<EdiInterchangeObject
   }
 
   endTransactionSet(endSegment: EdiSegment): EdiTransactionSet {
+    this.ensureActiveFunctionalGroup();
     return this.getActiveFunctionalGroup().endTransactionSet(endSegment);
   }
 
@@ -1151,6 +1154,7 @@ export class EdiDocument implements EdiObjectConvertible<EdiDocumentObject>, IDi
   }
 
   endInterchange(endSegment: EdiSegment): EdiInterchange {
+    this.ensureActiveInterchange();
     this.hasActiveInterchange = false;
     endSegment.documentParent = this;
     const activeInterchange = this.getActiveInterchange();
@@ -1164,6 +1168,7 @@ export class EdiDocument implements EdiObjectConvertible<EdiDocumentObject>, IDi
   }
 
   endFunctionalGroup(endSegment: EdiSegment): EdiFunctionalGroup {
+    this.ensureActiveInterchange();
     return this.getActiveInterchange().endFunctionalGroup(endSegment);
   }
 
@@ -1173,6 +1178,7 @@ export class EdiDocument implements EdiObjectConvertible<EdiDocumentObject>, IDi
   }
 
   endTransactionSet(endSegment: EdiSegment): EdiTransactionSet {
+    this.ensureActiveInterchange();
     return this.getActiveInterchange().endTransactionSet(endSegment);
   }
 
