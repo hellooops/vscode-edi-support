@@ -1,7 +1,7 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 
-import { EdiComment, EdiElement, EdiMessageSeparators, EdiSegment, EdiType, ElementType } from "../../../parser/entities";
+import { EdiComment, EdiElement, EdiMessageSeparators, EdiSegment, EdiType, ElementType } from "edi-parser";
 import { SemanticTokensProvider } from "../../../providers/semanticTokensProvider";
 import { EdiUtils } from "../../../utils/ediUtils";
 import { EdiMockFactory } from "../mocks/ediMockFactory";

@@ -2,7 +2,7 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import { EdiDiagnosticsMgr } from "../../../diagnostics/ediDiagnostics";
 import { EdiMockFactory } from "../mocks/ediMockFactory";
-import { DiagnosticErrorSeverity, DiagnosticErrors, EdiElement, EdiSegment, ElementType, EdiType, type EdiErrorOptions, type DiagnosticError } from "../../../parser/entities";
+import { DiagnosticErrorSeverity, DiagnosticErrors, EdiElement, EdiSegment, ElementType, EdiType, type EdiErrorOptions, type DiagnosticError } from "edi-parser";
 import { EdiUtils } from "../../../utils/ediUtils";
 import * as constants from "../../../constants";
 

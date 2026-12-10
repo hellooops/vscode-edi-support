@@ -6,7 +6,7 @@ import { HoverProviderBase } from "../../../providers/hoverProviderBase";
 import { HoverEdifactProvider } from "../../../providers/hoverEdifactProvider";
 import { HoverVdaProvider } from "../../../providers/hoverVdaProvider";
 import { HoverX12Provider } from "../../../providers/hoverX12Provider";
-import { EdiType } from "../../../parser/entities";
+import { EdiType } from "edi-parser";
 import { EdiUtils } from "../../../utils/ediUtils";
 import { SchemaViewerUtils } from "../../../utils/schemaViewerUtils";
 import { EdiMockFactory } from "../mocks/ediMockFactory";

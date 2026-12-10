@@ -11,7 +11,7 @@ import {
   EdiTransactionSet,
   EdiType,
   ElementType,
-} from "../../../parser/entities";
+} from "edi-parser";
 import { DocumentSymbolsEdiProvider } from "../../../providers/documentSymbolsEdiProvider";
 import { EdiUtils } from "../../../utils/ediUtils";
 import { EdiMockFactory } from "../mocks/ediMockFactory";

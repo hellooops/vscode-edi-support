@@ -1,7 +1,6 @@
 import * as assert from "assert";
 
-import { X12Parser } from "../../parser/x12Parser";
-import { DiagnosticErrors, EdiSegment, EdiType, ElementType } from "../../parser/entities";
+import { DiagnosticErrors, EdiSegment, EdiType, ElementType, X12Parser } from "edi-parser";
 
 suite("X12 Parser Test Suite", () => {
   suite("Parse Meta", () => {

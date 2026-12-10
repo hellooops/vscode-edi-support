@@ -1,7 +1,7 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 
-import { EdiDocument, EdiDocumentSeparators, EdiFunctionalGroup, EdiInterchange, EdiSegment, EdiTransactionSet, EdiType } from "../../../parser/entities";
+import { EdiDocument, EdiDocumentSeparators, EdiFunctionalGroup, EdiInterchange, EdiSegment, EdiTransactionSet, EdiType } from "edi-parser";
 import { FoldingRangeEdiProvider } from "../../../providers/foldingRangeEdiProvider";
 import { EdiUtils } from "../../../utils/ediUtils";
 import { EdiMockFactory } from "../mocks/ediMockFactory";

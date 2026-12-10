@@ -1,8 +1,6 @@
 import * as assert from "assert";
 
-import { EdifactParser } from "../../parser/edifactParser";
-import { EdiSegment, ElementType } from "../../parser/entities";
-import { EdiReleaseSchema } from "edi-parser";
+import { EdifactParser, EdiReleaseSchema, EdiSegment, ElementType } from "edi-parser";
 
 suite("EDIFACT Parser Test Suite", () => {
   suite("Parse Meta", () => {

@@ -2,7 +2,7 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 
 import * as constants from "../../../constants";
-import { EdiElement, EdiSegment, ElementType } from "../../../parser/entities";
+import { EdiElement, EdiSegment, ElementType } from "edi-parser";
 import { EdiDecorationsAfterLineProvider } from "../../../decorations/ediDecorationsAfterLineProvider";
 import { EdiUtils } from "../../../utils/ediUtils";
 import { EdiMockFactory } from "../mocks/ediMockFactory";

@@ -4,7 +4,7 @@ import { InlayHintsEdiProvider } from "../../../providers/inlayHintsEdiProvider"
 import { InlayHintsEdiEdifactProvider } from "../../../providers/inlayHintsEdiEdifactProvider";
 import { InlayHintsEdiVdaProvider } from "../../../providers/inlayHintsEdiVdaProvider";
 import { InlayHintsEdiX12Provider } from "../../../providers/inlayHintsEdiX12Provider";
-import { EdiType } from "../../../parser/entities";
+import { EdiType } from "edi-parser";
 import { EdiUtils } from "../../../utils/ediUtils";
 import { EdiMockFactory } from "../mocks/ediMockFactory";
 import * as constants from "../../../constants";

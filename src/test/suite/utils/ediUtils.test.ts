@@ -11,12 +11,12 @@ import {
   EdiSegment,
   EdiTransactionSet,
   EdiType,
+  EdifactParser,
   ElementType,
-} from "../../../parser/entities";
+  VdaParser,
+  X12Parser,
+} from "edi-parser";
 import { EdiMockFactory } from "../mocks/ediMockFactory";
-import { X12Parser } from "../../../parser/x12Parser";
-import { EdifactParser } from "../../../parser/edifactParser";
-import { VdaParser } from "../../../parser/vdaParser";
 
 suite("EdiUtils Test Suite", () => {
   let originalSetTextDocumentLanguage: typeof vscode.languages.setTextDocumentLanguage;

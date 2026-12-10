@@ -1,6 +1,6 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
-import { EdiType } from "../../../parser/entities";
+import { EdiType } from "edi-parser";
 import { SchemaViewerUtils } from "../../../utils/schemaViewerUtils";
 import Utils, { StringBuilder } from "../../../utils/utils";
 import VscodeUtils from "../../../utils/vscodeUtils";

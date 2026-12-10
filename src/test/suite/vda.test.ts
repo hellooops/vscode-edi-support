@@ -1,7 +1,6 @@
 import * as assert from "assert";
 
-import { VdaParser } from "../../parser/vdaParser";
-import { EdiSegment, ElementType, EdiDocument } from "../../parser/entities";
+import { EdiDocument, EdiSegment, ElementType, VdaParser } from "edi-parser";
 
 suite("VDA Parser Test Suite", () => {
   suite("VDA Parse Meta", () => {

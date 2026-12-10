@@ -1,7 +1,7 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 import * as constants from "../../constants";
-import { EdiType } from "../../parser/entities";
+import { EdiType } from "edi-parser";
 import { EdiUtils } from "../../utils/ediUtils";
 import WebviewProvider, { buildExportHtml } from "../../webviews/webviewProvider";
 import { createWebview, ensurePreviewEventsRegistered, previewWebviewTestHooks } from "../../webviews/ediPreviewWebview";
@@ -805,7 +805,7 @@ suite("EDI Preview Webview Test Suite", () => {
 
     const ediDocument = createPreviewTestDocument();
     const segment = ediDocument.interchanges[0].startSegment!;
-    const { EdiElement, ElementType } = require("../../parser/entities") as typeof import("../../parser/entities");
+    const { EdiElement, ElementType } = require("edi-parser") as typeof import("edi-parser");
     const secondElement = new EdiElement(segment, ElementType.dataElement, 4, 6, "*", "ISA", segment.startIndex, "02");
     segment.elements = [...segment.elements, secondElement];
     provider.ediDocument = ediDocument;
@@ -1190,7 +1190,7 @@ function createPreviewTestDocument() {
     EdiInterchange,
     EdiSegment,
     ElementType,
-  } = require("../../parser/entities") as typeof import("../../parser/entities");
+  } = require("edi-parser") as typeof import("edi-parser");
   const document = new EdiDocument(new EdiDocumentSeparators(), EdiType.X12, {});
   const interchange = new EdiInterchange({ id: "0001" }, document);
   const segment = new EdiSegment("ISA", 0, 8, 9, "~");

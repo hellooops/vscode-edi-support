@@ -1,7 +1,6 @@
 import * as assert from "assert";
 
-import { X12Parser } from "../../parser/x12Parser";
-import { EdifactParser } from "../../parser/edifactParser";
+import { EdifactParser, X12Parser } from "edi-parser";
 
 suite("EDI Document with Comments Test Suite", () => {
   suite("X12 Document with Comments", () => {

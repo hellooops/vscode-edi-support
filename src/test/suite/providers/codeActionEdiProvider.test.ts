@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 
 import * as constants from "../../../constants";
 import { DiagnosticsWithContext } from "../../../diagnostics/ediDiagnostics";
-import { DiagnosticErrors, EdiType } from "../../../parser/entities";
+import { DiagnosticErrors, EdiType } from "edi-parser";
 import { CodeActionEdiProvider } from "../../../providers/codeActionEdiProvider";
 import { EdiMockFactory } from "../mocks/ediMockFactory";
 

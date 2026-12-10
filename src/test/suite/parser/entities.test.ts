@@ -14,7 +14,7 @@ import {
   EdiTransactionSet,
   EdiType,
   ElementType,
-} from "../../../parser/entities";
+} from "edi-parser";
 import { Conf_Utils } from "../../../interfaces/configurations";
 
 suite("Entities Test Suite", () => {

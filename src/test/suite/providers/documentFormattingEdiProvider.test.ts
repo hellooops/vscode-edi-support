@@ -5,7 +5,7 @@ import * as path from "path";
 import { DocumentFormattingEditEdiProvider } from "../../../providers/documentFormattingEdiProvider";
 import { EdiMockFactory } from "../mocks/ediMockFactory";
 import { EdiUtils } from "../../../utils/ediUtils";
-import { EdiType } from "../../../parser/entities";
+import { EdiType } from "edi-parser";
 
 suite("DocumentFormattingEditEdiProvider Test Suite", () => {
   let provider: DocumentFormattingEditEdiProvider;
