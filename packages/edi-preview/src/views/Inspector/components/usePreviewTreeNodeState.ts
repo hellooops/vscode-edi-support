@@ -31,6 +31,20 @@ export function usePreviewTreeNodeState(props: {
     { immediate: true }
   );
 
+  // A reused instance (same nodeKey) receives a fresh node after an in-place
+  // document edit; children loaded from the old node are stale closures.
+  watch(
+    () => props.node,
+    () => {
+      hasLoadedChildren.value = false;
+      childNodes.value = [];
+
+      if (isOpen.value) {
+        ensureChildrenLoaded();
+      }
+    }
+  );
+
   watch(
     () => props.activeId,
     activeId => {
