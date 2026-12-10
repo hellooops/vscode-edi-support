@@ -186,6 +186,197 @@ suite("EdiUtils Test Suite", () => {
       assert.strictEqual(result.parser, undefined);
       assert.strictEqual(setLanguageCallCount, 0);
     });
+
+    test("getEdiParser should keep multiple documents cached when switching between them", async () => {
+      const documentA = createMockDocumentWithUri("ST*850*0001~SE*2*0001~", "x12", "a.x12");
+      const documentB = createMockDocumentWithUri("ST*850*0002~SE*2*0002~", "x12", "b.x12");
+
+      const firstA = EdiUtils.getEdiParser(documentA);
+      const firstB = EdiUtils.getEdiParser(documentB);
+      const secondA = EdiUtils.getEdiParser(documentA);
+      const secondB = EdiUtils.getEdiParser(documentB);
+
+      assert.strictEqual(firstA.parser === secondA.parser, true);
+      assert.strictEqual(firstB.parser === secondB.parser, true);
+      assert.strictEqual(firstA.parser === firstB.parser, false);
+
+      const parsedA1 = await EdiUtils.getParsedEdiDocument(documentA);
+      const parsedB1 = await EdiUtils.getParsedEdiDocument(documentB);
+      const parsedA2 = await EdiUtils.getParsedEdiDocument(documentA);
+      const parsedB2 = await EdiUtils.getParsedEdiDocument(documentB);
+
+      assert.strictEqual(parsedA1, parsedA2);
+      assert.strictEqual(parsedB1, parsedB2);
+      assert.notStrictEqual(parsedA1, parsedB1);
+    });
+
+    test("getEdiParser should evict the least recently used document when cache exceeds capacity", () => {
+      const documents = Array.from({ length: EdiUtils.maxCacheEntries + 1 }, (_, index) =>
+        createMockDocumentWithUri("ST*850*0001~SE*2*0001~", "x12", `lru-${index}.x12`),
+      );
+      const parsers = documents.slice(0, EdiUtils.maxCacheEntries).map(document => EdiUtils.getEdiParser(document).parser);
+
+      // Touch the first document so the second one becomes the least recently used entry.
+      assert.strictEqual(EdiUtils.getEdiParser(documents[0]).parser, parsers[0]);
+
+      EdiUtils.getEdiParser(documents[EdiUtils.maxCacheEntries]);
+
+      assert.strictEqual(EdiUtils.getEdiParser(documents[0]).parser, parsers[0]);
+      assert.notStrictEqual(EdiUtils.getEdiParser(documents[1]).parser, parsers[1]);
+    });
+
+    test("cache hit should not invoke document.getText", async () => {
+      const document = createMockDocumentWithUri("ISA*00*...~ST*850*0001~SE*2*0001~", "plaintext", "no-get-text.x12");
+      vscode.languages.setTextDocumentLanguage = async () => document;
+
+      const first = EdiUtils.getEdiParser(document);
+      await EdiUtils.getParsedEdiDocument(document);
+
+      let getTextCallCount = 0;
+      const originalGetText = document.getText.bind(document);
+      document.getText = () => {
+        getTextCallCount += 1;
+        return originalGetText();
+      };
+
+      const second = EdiUtils.getEdiParser(document);
+      await EdiUtils.getParsedEdiDocument(document);
+
+      assert.strictEqual(second.parser, first.parser);
+      assert.strictEqual(getTextCallCount, 0);
+    });
+
+    test("getEdiParser should invalidate cache when the same document version changes", () => {
+      const document = EdiMockFactory.createMockDocument("ST*850*0001~SE*2*0001~", "x12");
+
+      const beforeChange = EdiUtils.getEdiParser(document);
+      (document as { version: number }).version += 1;
+      const afterChange = EdiUtils.getEdiParser(document);
+
+      assert.notStrictEqual(beforeChange.parser, afterChange.parser);
+    });
+
+    test("getEdiParser should invalidate cache when customSchemas content changes without a configuration event", async () => {
+      const document = EdiMockFactory.createMockDocument("ST*850*0001~SE*2*0001~", "x12");
+      let customSchemas: Record<string, any> = {};
+      vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+        customSchemas,
+      });
+
+      const beforeChange = EdiUtils.getEdiParser(document);
+      const beforeParsed = await EdiUtils.getParsedEdiDocument(document);
+      customSchemas = {
+        x12: {
+          "00401": {
+            qualifiers: {
+              "Date/Time Qualifier": {
+                ZZ: "Custom date qualifier",
+              },
+            },
+          },
+        },
+      };
+      const afterChange = EdiUtils.getEdiParser(document);
+      const afterParsed = await EdiUtils.getParsedEdiDocument(document);
+
+      assert.notStrictEqual(beforeChange.parser, afterChange.parser);
+      assert.notStrictEqual(beforeParsed, afterParsed);
+    });
+
+    test("getEdiParser should keep cache when customSchemas is a new object with unchanged content", () => {
+      const document = EdiMockFactory.createMockDocument("ST*850*0001~SE*2*0001~", "x12");
+      const createCustomSchemas = () => ({
+        x12: {
+          "00401": {
+            qualifiers: {
+              "Date/Time Qualifier": {
+                ZZ: "Custom date qualifier",
+              },
+            },
+          },
+        },
+      });
+      vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+        customSchemas: createCustomSchemas(),
+      });
+
+      const first = EdiUtils.getEdiParser(document);
+      const second = EdiUtils.getEdiParser(document);
+
+      assert.strictEqual(first.parser, second.parser);
+    });
+
+    test("cache hit should not re-stringify unchanged customSchemas", () => {
+      const document = EdiMockFactory.createMockDocument("ST*850*0001~SE*2*0001~", "x12");
+      const customSchemas = {
+        x12: {
+          "00401": {
+            qualifiers: {
+              "Date/Time Qualifier": {
+                ZZ: "Custom date qualifier",
+              },
+            },
+          },
+        },
+      };
+      vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+        customSchemas,
+      });
+
+      const first = EdiUtils.getEdiParser(document);
+      const originalStringify = JSON.stringify;
+      let stringifyCallCount = 0;
+      JSON.stringify = ((...args: any[]) => {
+        stringifyCallCount += 1;
+        return (originalStringify as (...stringifyArgs: any[]) => string)(...args);
+      }) as typeof JSON.stringify;
+
+      try {
+        const second = EdiUtils.getEdiParser(document);
+
+        assert.strictEqual(second.parser, first.parser);
+        assert.strictEqual(stringifyCallCount, 0);
+      } finally {
+        JSON.stringify = originalStringify;
+      }
+    });
+
+    test("deleteCache and clearCache(uri) should evict only the target document", async () => {
+      const documentA = createMockDocumentWithUri("ST*850*0001~SE*2*0001~", "x12", "evict-a.x12");
+      const documentB = createMockDocumentWithUri("ST*850*0002~SE*2*0002~", "x12", "evict-b.x12");
+
+      const firstA = EdiUtils.getEdiParser(documentA);
+      const firstB = EdiUtils.getEdiParser(documentB);
+      const parsedB = await EdiUtils.getParsedEdiDocument(documentB);
+
+      assert.strictEqual(EdiUtils.deleteCache(documentB.uri), true);
+      assert.strictEqual(EdiUtils.getEdiParser(documentA).parser, firstA.parser);
+      assert.notStrictEqual(EdiUtils.getEdiParser(documentB).parser, firstB.parser);
+      assert.notStrictEqual(await EdiUtils.getParsedEdiDocument(documentB), parsedB);
+
+      const secondA = EdiUtils.getEdiParser(documentA);
+      EdiUtils.clearCache(documentA.uri);
+      assert.notStrictEqual(EdiUtils.getEdiParser(documentA).parser, secondA.parser);
+    });
+
+    test("getParsedEdiDocument should deduplicate concurrent parsing per document", async () => {
+      const documentA = createMockDocumentWithUri("ST*850*0001~SE*2*0001~", "x12", "concurrent-a.x12");
+      const documentB = createMockDocumentWithUri("ST*850*0002~SE*2*0002~", "x12", "concurrent-b.x12");
+
+      const [firstA, secondA] = await Promise.all([
+        EdiUtils.getParsedEdiDocument(documentA),
+        EdiUtils.getParsedEdiDocument(documentA),
+      ]);
+      const [parsedA, parsedB] = await Promise.all([
+        EdiUtils.getParsedEdiDocument(documentA),
+        EdiUtils.getParsedEdiDocument(documentB),
+      ]);
+
+      assert.strictEqual(firstA, secondA);
+      assert.ok(parsedA);
+      assert.ok(parsedB);
+      assert.notStrictEqual(parsedA, parsedB);
+    });
   });
 
   suite("Range and Position Helpers", () => {
@@ -385,6 +576,12 @@ function createHierarchyFixture() {
     loopSegment,
     comment,
   };
+}
+
+function createMockDocumentWithUri(content: string, languageId: string, fileName: string): vscode.TextDocument {
+  const document = EdiMockFactory.createMockDocument(content, languageId);
+  (document as { uri: vscode.Uri }).uri = vscode.Uri.file(fileName);
+  return document;
 }
 
 function createSegmentFromContent(content: string, id: string, segmentText: string, endingDelimiter: string): EdiSegment {

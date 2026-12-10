@@ -20,16 +20,28 @@ import * as vscode from "vscode";
 import * as constants from "../constants";
 import { type Conf_CustomSchema } from "../interfaces/configurations";
 
+interface EdiParserCacheEntry {
+  document: vscode.TextDocument;
+  version: number;
+  parserOptionsKey: string;
+  result: {
+    parser: EdiParserBase | undefined;
+    ediType: string,
+  };
+  parsedDocument?: EdiDocument;
+  parsingPromise?: Promise<EdiDocument | undefined>;
+}
+
 export class EdiUtils {
-  private static ediParserCache: {
-    cacheKey: string;
-    result: {
-      parser: EdiParserBase | undefined;
-      ediType: string,
-    };
-    parsedDocument?: EdiDocument;
-    parsingPromise?: Promise<EdiDocument | undefined>;
-  } | undefined = undefined;
+  static readonly maxCacheEntries = 10;
+
+  private static ediParserCache = new Map<string, EdiParserCacheEntry>();
+
+  private static readonly emptyCustomSchemas: Conf_CustomSchema = {};
+
+  private static lastCustomSchemas: Conf_CustomSchema = EdiUtils.emptyCustomSchemas;
+
+  private static lastCustomSchemasKey = "{}";
 
   static icons = {
     interchange: new vscode.ThemeIcon(constants.themeIcons.notebookOpenAsText),
@@ -100,8 +112,19 @@ export class EdiUtils {
     return languageId === EdiType.X12 || languageId === EdiType.EDIFACT || languageId === EdiType.VDA;
   }
 
-  static clearCache(): void {
-    EdiUtils.ediParserCache = undefined;
+  static clearCache(uri?: vscode.Uri | string | vscode.TextDocument): void {
+    if (uri === undefined) {
+      EdiUtils.ediParserCache.clear();
+      EdiUtils.lastCustomSchemas = EdiUtils.emptyCustomSchemas;
+      EdiUtils.lastCustomSchemasKey = "{}";
+      return;
+    }
+
+    EdiUtils.deleteCache(uri);
+  }
+
+  static deleteCache(uri: vscode.Uri | string | vscode.TextDocument): boolean {
+    return EdiUtils.ediParserCache.delete(EdiUtils.getCacheKey(uri));
   }
 
   static getEdiParser(document: vscode.TextDocument): { parser: EdiParserBase | undefined, ediType: string } {
@@ -121,7 +144,7 @@ export class EdiUtils {
       return undefined;
     }
 
-    const parserCache = EdiUtils.ediParserCache;
+    const parserCache = EdiUtils.ediParserCache.get(EdiUtils.getCacheKey(document?.uri));
     if (!parserCache || parserCache.result.parser !== parser) {
       return parser.parse();
     }
@@ -168,36 +191,72 @@ export class EdiUtils {
     };
   }
 
-  private static getOrCreateParserCache(document: vscode.TextDocument): {
-    cacheKey: string;
-    result: {
-      parser: EdiParserBase | undefined;
-      ediType: string,
-    };
-    parsedDocument?: EdiDocument;
-    parsingPromise?: Promise<EdiDocument | undefined>;
-  } {
-    const documentContent = document.getText();
-    const parserOptions = EdiUtils.getParserOptions();
-    const parserOptionsKey = JSON.stringify(parserOptions);
-    const cacheKey = `${document.uri.toString()}::${document.version}::${documentContent}::${parserOptionsKey}`;
-    if (!EdiUtils.ediParserCache || EdiUtils.ediParserCache.cacheKey !== cacheKey) {
-      EdiUtils.ediParserCache = {
-        cacheKey,
-        result: EdiUtils.getEdiParserInternal(document, documentContent, parserOptions)
-      };
+  private static getCacheKey(uri: vscode.Uri | string | vscode.TextDocument): string {
+    if (!uri || typeof uri === "string") {
+      return uri ?? "";
     }
 
-    return EdiUtils.ediParserCache;
+    const documentUri = (uri as vscode.TextDocument).uri ?? (uri as vscode.Uri);
+    return documentUri?.toString() ?? "";
+  }
+
+  private static getOrCreateParserCache(document: vscode.TextDocument): EdiParserCacheEntry {
+    const cacheKey = EdiUtils.getCacheKey(document.uri);
+    const customSchemas = EdiUtils.getCustomSchemas();
+    const parserOptionsKey = EdiUtils.getCustomSchemasKey(customSchemas);
+    const existing = EdiUtils.ediParserCache.get(cacheKey);
+    // Identity check keeps distinct mock documents that share a URI and version from hitting each other's entry.
+    if (existing && existing.document === document && existing.version === document.version && existing.parserOptionsKey === parserOptionsKey) {
+      EdiUtils.ediParserCache.delete(cacheKey);
+      EdiUtils.ediParserCache.set(cacheKey, existing);
+      return existing;
+    }
+
+    const documentContent = document.getText();
+    const entry: EdiParserCacheEntry = {
+      document,
+      version: document.version,
+      parserOptionsKey,
+      result: EdiUtils.getEdiParserInternal(document, documentContent, { customSchemas })
+    };
+
+    if (existing) {
+      EdiUtils.ediParserCache.delete(cacheKey);
+    }
+    EdiUtils.ediParserCache.set(cacheKey, entry);
+
+    while (EdiUtils.ediParserCache.size > EdiUtils.maxCacheEntries) {
+      const leastRecentKey = EdiUtils.ediParserCache.keys().next().value;
+      if (leastRecentKey === undefined) {
+        break;
+      }
+
+      EdiUtils.ediParserCache.delete(leastRecentKey);
+    }
+
+    return entry;
+  }
+
+  private static getCustomSchemas(): Conf_CustomSchema {
+    return vscode.workspace
+      .getConfiguration(constants.configuration.ediSupport)
+      .get(constants.configuration.customSchemas) ?? EdiUtils.emptyCustomSchemas;
+  }
+
+  private static getCustomSchemasKey(customSchemas: Conf_CustomSchema): string {
+    if (customSchemas === EdiUtils.lastCustomSchemas) {
+      return EdiUtils.lastCustomSchemasKey;
+    }
+
+    const key = JSON.stringify(customSchemas) ?? "";
+    EdiUtils.lastCustomSchemas = customSchemas;
+    EdiUtils.lastCustomSchemasKey = key;
+    return key;
   }
 
   private static getParserOptions(): ParserOptions {
-    const customSchemas: Conf_CustomSchema = vscode.workspace
-      .getConfiguration(constants.configuration.ediSupport)
-      .get(constants.configuration.customSchemas) ?? {};
-
     return {
-      customSchemas
+      customSchemas: EdiUtils.getCustomSchemas()
     };
   }
 

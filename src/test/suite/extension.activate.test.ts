@@ -16,6 +16,8 @@ import { ToggleLineCommentCommand } from "../../commands/toggleLineCommentComman
 import { ToggleLoopAnnotationsCommand } from "../../commands/toggleLoopAnnotationsCommand";
 import { EdiDecorationsMgr } from "../../decorations/ediDecorations";
 import { EdiDiagnosticsMgr } from "../../diagnostics/ediDiagnostics";
+import { EdiUtils } from "../../utils/ediUtils";
+import { EdiMockFactory } from "./mocks/ediMockFactory";
 import { CodelensEdiProvider } from "../../providers/codelensEdiProvider";
 import { CodeActionEdiProvider } from "../../providers/codeActionEdiProvider";
 import { CompletionItemEdiProvider } from "../../providers/completionItemEdiProvider";
@@ -34,14 +36,22 @@ import { TreeEdiProvider } from "../../providers/treeEdiProvider";
 
 suite("Extension Activate Test Suite", () => {
   let originalRegisterCommand: typeof vscode.commands.registerCommand;
+  let originalOnDidCloseTextDocument: typeof vscode.workspace.onDidCloseTextDocument;
   const patchedMethods: Array<{ target: any; key: string; value: any }> = [];
 
   setup(() => {
     originalRegisterCommand = vscode.commands.registerCommand;
+    originalOnDidCloseTextDocument = vscode.workspace.onDidCloseTextDocument;
   });
 
   teardown(() => {
     vscode.commands.registerCommand = originalRegisterCommand;
+    Object.defineProperty(vscode.workspace, "onDidCloseTextDocument", {
+      value: originalOnDidCloseTextDocument,
+      configurable: true,
+      writable: true,
+    });
+    EdiUtils.clearCache();
     while (patchedMethods.length > 0) {
       const patch = patchedMethods.pop()!;
       patch.target[patch.key] = patch.value;
@@ -56,6 +66,15 @@ suite("Extension Activate Test Suite", () => {
     };
 
     const registrations: string[] = [];
+    let onDidCloseTextDocumentHandler: ((document: vscode.TextDocument) => void) | undefined;
+    Object.defineProperty(vscode.workspace, "onDidCloseTextDocument", {
+      value: (listener: (document: vscode.TextDocument) => void) => {
+        onDidCloseTextDocumentHandler = listener;
+        return { dispose: () => {} };
+      },
+      configurable: true,
+      writable: true,
+    });
     const disposable = { dispose: () => {} };
     const patchMethod = (target: any, key: string, label: string) => {
       patchedMethods.push({ target, key, value: target[key] });
@@ -128,6 +147,13 @@ suite("Extension Activate Test Suite", () => {
         "FoldingRangeEdiProvider",
       ],
     );
-    assert.strictEqual(context.subscriptions.length, registeredCommands.length + registrations.length);
+    assert.strictEqual(context.subscriptions.length, registeredCommands.length + registrations.length + 1);
+
+    assert.ok(onDidCloseTextDocumentHandler);
+    const document = EdiMockFactory.createMockDocument("ST*850*0001~SE*2*0001~", "x12");
+    const beforeClose = EdiUtils.getEdiParser(document);
+    onDidCloseTextDocumentHandler(document);
+    const afterClose = EdiUtils.getEdiParser(document);
+    assert.notStrictEqual(beforeClose.parser, afterClose.parser);
   });
 });

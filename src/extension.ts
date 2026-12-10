@@ -31,8 +31,14 @@ import { IDiagnosticsable } from "./interfaces/diagnosticsable";
 import { EdiDecorationsMgr } from "./decorations/ediDecorations";
 import { IDecorationable } from "./interfaces/decorationable";
 import { CodeActionEdiProvider } from "./providers/codeActionEdiProvider";
+import { EdiUtils } from "./utils/ediUtils";
 
 export function activate(context: vscode.ExtensionContext) {
+  context.subscriptions.push(
+    vscode.workspace.onDidCloseTextDocument(document => {
+      EdiUtils.deleteCache(document.uri);
+    }),
+  );
   registerCommand(context, new PrettifyDocumentCommand());
   registerCommand(context, new MinifyDocumentCommand());
   registerCommand(context, new PreviewDocumentCommand(context));

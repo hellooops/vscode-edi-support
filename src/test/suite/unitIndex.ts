@@ -12,6 +12,7 @@ export function run(): Promise<void> {
   const patterns = [
     "suite/parser/**/*.test.js",
     "suite/utils/utils.test.js",
+    "suite/utils/ediUtils.test.js",
     "suite/edi-comments.test.js",
     "suite/edifact.test.js",
     "suite/extension.test.js",
