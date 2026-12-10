@@ -1,19 +1,9 @@
-import * as vscode from "vscode";
-
 export default class VscodeUtils {
+  // Deprecated: providers now refresh via onDidChangeConfiguration /
+  // onDidChangeInlayHints / onDidChangeCodeLenses, so no document
+  // mutation is needed (or allowed) to force a refresh. Kept as a
+  // non-mutating no-op for backward compatibility; never edit the document.
   static async refreshEditor(): Promise<void> {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) return;
-    const document = editor.document;
-    const documentContent = document.getText();
-    await editor.edit((builder) => {
-      builder.replace(
-        new vscode.Range(
-          document.positionAt(0), 
-          document.positionAt(documentContent.length)
-        ),
-        documentContent
-      );
-    });
+    return;
   }
 }

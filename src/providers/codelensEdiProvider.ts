@@ -42,7 +42,13 @@ export class CodelensEdiProvider implements vscode.CodeLensProvider, IProvidable
     }
   );
 
-  onDidChangeCodeLenses?: vscode.Event<void>;
+  private _onDidChangeCodeLenses: vscode.EventEmitter<void> = new vscode.EventEmitter<void>();
+  readonly onDidChangeCodeLenses: vscode.Event<void> = this._onDidChangeCodeLenses.event;
+
+  public refresh(): void {
+    this._onDidChangeCodeLenses.fire();
+  }
+
   async provideCodeLenses(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.CodeLens[] | null | undefined> {
     const codeLenses: vscode.CodeLens[] = [];
     const languageId = document.languageId;
@@ -229,6 +235,12 @@ export class CodelensEdiProvider implements vscode.CodeLensProvider, IProvidable
       vscode.languages.registerCodeLensProvider({ language: EdiType.X12 }, this),
       vscode.languages.registerCodeLensProvider({ language: EdiType.EDIFACT }, this),
       vscode.languages.registerCodeLensProvider({ language: EdiType.VDA }, this),
+      vscode.workspace.onDidChangeConfiguration(e => {
+        if (e.affectsConfiguration(constants.configuration.ediSupport)) {
+          this._onDidChangeCodeLenses.fire();
+        }
+      }),
+      this._onDidChangeCodeLenses,
     ];
   }
 }

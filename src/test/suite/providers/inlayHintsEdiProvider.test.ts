@@ -590,13 +590,16 @@ suite("InlayHintsEdiVdaProvider Test Suite", () => {
 
 suite("InlayHints Concrete Provider Test Suite", () => {
   let originalRegisterInlayHintsProvider: typeof vscode.languages.registerInlayHintsProvider;
+  let originalOnDidChangeConfiguration: typeof vscode.workspace.onDidChangeConfiguration;
 
   setup(() => {
     originalRegisterInlayHintsProvider = vscode.languages.registerInlayHintsProvider;
+    originalOnDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration;
   });
 
   teardown(() => {
     vscode.languages.registerInlayHintsProvider = originalRegisterInlayHintsProvider;
+    (vscode.workspace as any).onDidChangeConfiguration = originalOnDidChangeConfiguration;
   });
 
   test("Should expose concrete language IDs", () => {
@@ -618,14 +621,63 @@ suite("InlayHints Concrete Provider Test Suite", () => {
       assert.ok(providerInstance instanceof InlayHintsEdiProvider);
       return new vscode.Disposable(() => {});
     };
+    (vscode.workspace as any).onDidChangeConfiguration = () => ({ dispose: () => {} });
 
     const disposables = [
       ...new InlayHintsEdiX12Provider().registerFunctions(),
       ...new InlayHintsEdiEdifactProvider().registerFunctions(),
       ...new InlayHintsEdiVdaProvider().registerFunctions(),
     ];
+    try {
+      // Each provider returns: registration + configuration listener + emitter.
+      assert.strictEqual(disposables.length, 9);
+      assert.deepStrictEqual(registeredLanguages, [EdiType.X12, EdiType.EDIFACT, EdiType.VDA]);
+    } finally {
+      disposables.forEach(disposable => disposable.dispose());
+    }
+  });
 
-    assert.strictEqual(disposables.length, 3);
-    assert.deepStrictEqual(registeredLanguages, [EdiType.X12, EdiType.EDIFACT, EdiType.VDA]);
+  test("Should fire onDidChangeInlayHints on ediSupport configuration change and dispose the emitter", () => {
+    const provider = new InlayHintsEdiX12Provider();
+    let configurationListener: ((e: vscode.ConfigurationChangeEvent) => void) | undefined;
+    let configurationDisposeCount = 0;
+    vscode.languages.registerInlayHintsProvider = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (e: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return { dispose: () => { configurationDisposeCount += 1; } };
+    };
+
+    const emitter = (provider as any)._onDidChangeInlayHints as vscode.EventEmitter<void>;
+    const originalEmitterDispose = emitter.dispose.bind(emitter);
+    let emitterDisposeCount = 0;
+    emitter.dispose = () => {
+      emitterDisposeCount += 1;
+      originalEmitterDispose();
+    };
+
+    const disposables = provider.registerFunctions();
+    let fireCount = 0;
+    const subscription = provider.onDidChangeInlayHints!(() => { fireCount += 1; });
+    try {
+      assert.strictEqual(disposables.length, 3);
+      assert.ok(configurationListener);
+
+      configurationListener!({ affectsConfiguration: () => false } as vscode.ConfigurationChangeEvent);
+      assert.strictEqual(fireCount, 0);
+
+      configurationListener!({
+        affectsConfiguration: (section: string) => section === constants.configuration.ediSupport,
+      } as vscode.ConfigurationChangeEvent);
+      assert.strictEqual(fireCount, 1);
+
+      provider.refresh();
+      assert.strictEqual(fireCount, 2);
+    } finally {
+      subscription.dispose();
+      disposables.forEach(disposable => disposable.dispose());
+    }
+
+    assert.strictEqual(configurationDisposeCount, 1);
+    assert.strictEqual(emitterDisposeCount, 1);
   });
 });

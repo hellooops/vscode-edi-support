@@ -6,17 +6,22 @@ import { ToggleElementIndexAnnotationCommand } from "../../../commands/toggleEle
 import { ToggleIndentSegmentsInLoopCommand } from "../../../commands/toggleIndentSegmentsInLoopCommand";
 import { ToggleInlayHintsCommand } from "../../../commands/toggleInlayHintsCommand";
 import { ToggleLoopAnnotationsCommand } from "../../../commands/toggleLoopAnnotationsCommand";
-import VscodeUtils from "../../../utils/vscodeUtils";
+import { CodelensEdiProvider } from "../../../providers/codelensEdiProvider";
+import { InlayHintsEdiX12Provider } from "../../../providers/inlayHintsEdiX12Provider";
 
 suite("Toggle Editor Settings Commands Test Suite", () => {
   let originalActiveTextEditor: typeof vscode.window.activeTextEditor;
   let originalGetConfiguration: typeof vscode.workspace.getConfiguration;
-  let originalRefreshEditor: typeof VscodeUtils.refreshEditor;
+  let originalOnDidChangeConfiguration: typeof vscode.workspace.onDidChangeConfiguration;
+  let originalRegisterInlayHintsProvider: typeof vscode.languages.registerInlayHintsProvider;
+  let originalRegisterCodeLensProvider: typeof vscode.languages.registerCodeLensProvider;
 
   setup(() => {
     originalActiveTextEditor = vscode.window.activeTextEditor;
     originalGetConfiguration = vscode.workspace.getConfiguration;
-    originalRefreshEditor = VscodeUtils.refreshEditor;
+    originalOnDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration;
+    originalRegisterInlayHintsProvider = vscode.languages.registerInlayHintsProvider;
+    originalRegisterCodeLensProvider = vscode.languages.registerCodeLensProvider;
   });
 
   teardown(() => {
@@ -25,7 +30,9 @@ suite("Toggle Editor Settings Commands Test Suite", () => {
       configurable: true,
     });
     vscode.workspace.getConfiguration = originalGetConfiguration;
-    VscodeUtils.refreshEditor = originalRefreshEditor;
+    (vscode.workspace as any).onDidChangeConfiguration = originalOnDidChangeConfiguration;
+    vscode.languages.registerInlayHintsProvider = originalRegisterInlayHintsProvider;
+    vscode.languages.registerCodeLensProvider = originalRegisterCodeLensProvider;
   });
 
   test("Should do nothing when there is no active editor", async () => {
@@ -35,7 +42,6 @@ suite("Toggle Editor Settings Commands Test Suite", () => {
     });
 
     let updateCalled = false;
-    let refreshCalled = false;
     vscode.workspace.getConfiguration = () => ({
       get: () => false,
       has: () => true,
@@ -44,9 +50,6 @@ suite("Toggle Editor Settings Commands Test Suite", () => {
         updateCalled = true;
       },
     }) as unknown as vscode.WorkspaceConfiguration;
-    VscodeUtils.refreshEditor = async () => {
-      refreshCalled = true;
-    };
 
     const commands = [
       new ToggleInlayHintsCommand(),
@@ -60,7 +63,6 @@ suite("Toggle Editor Settings Commands Test Suite", () => {
     }
 
     assert.strictEqual(updateCalled, false);
-    assert.strictEqual(refreshCalled, false);
   });
 
   test("Should enable segment-name inlay hints when configuration is unset", async () => {
@@ -98,6 +100,75 @@ suite("Toggle Editor Settings Commands Test Suite", () => {
       expectedValue: false,
     });
   });
+
+  test("Should refresh inlay hints and code lenses via configuration change without editing the document", async () => {
+    let editCallCount = 0;
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: {
+        document: { getText: () => "ISA*00*~" },
+        edit: async () => {
+          editCallCount += 1;
+          return true;
+        },
+      } as unknown as vscode.TextEditor,
+      configurable: true,
+    });
+
+    const configurationListeners: Array<(e: vscode.ConfigurationChangeEvent) => void> = [];
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (e: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListeners.push(listener);
+      return { dispose: () => {} };
+    };
+    vscode.languages.registerInlayHintsProvider = () => ({ dispose: () => {} });
+    vscode.languages.registerCodeLensProvider = () => ({ dispose: () => {} });
+
+    const updateCalls: { key: string; value: unknown }[] = [];
+    vscode.workspace.getConfiguration = () => ({
+      get: (key: string) => key === constants.configuration.inlayHints.segmentNames ? false : undefined,
+      has: () => true,
+      inspect: () => undefined,
+      update: async (key: string, value: unknown) => {
+        updateCalls.push({ key, value });
+        // Simulate the VS Code host firing onDidChangeConfiguration after update().
+        const event = {
+          affectsConfiguration: (section: string) => section === constants.configuration.ediSupport,
+        } as vscode.ConfigurationChangeEvent;
+        for (const listener of configurationListeners) {
+          listener(event);
+        }
+      },
+    }) as unknown as vscode.WorkspaceConfiguration;
+
+    const inlayHintsProvider = new InlayHintsEdiX12Provider();
+    const codeLensProvider = new CodelensEdiProvider();
+    const disposables = [
+      ...inlayHintsProvider.registerFunctions(),
+      ...codeLensProvider.registerFunctions(),
+    ];
+    try {
+      let inlayHintsFireCount = 0;
+      let codeLensFireCount = 0;
+      const subscriptions = [
+        inlayHintsProvider.onDidChangeInlayHints(() => { inlayHintsFireCount += 1; }),
+        codeLensProvider.onDidChangeCodeLenses(() => { codeLensFireCount += 1; }),
+      ];
+      try {
+        await new ToggleInlayHintsCommand().command();
+
+        assert.deepStrictEqual(updateCalls, [{
+          key: constants.configuration.inlayHints.segmentNames,
+          value: true,
+        }]);
+        assert.strictEqual(inlayHintsFireCount, 1);
+        assert.strictEqual(codeLensFireCount, 1);
+        assert.strictEqual(editCallCount, 0);
+      } finally {
+        subscriptions.forEach(subscription => subscription.dispose());
+      }
+    } finally {
+      disposables.forEach(disposable => disposable.dispose());
+    }
+  });
 });
 
 async function assertToggleBehavior({
@@ -111,13 +182,19 @@ async function assertToggleBehavior({
   initialValue: boolean | undefined;
   expectedValue: boolean;
 }) {
+  let editCallCount = 0;
   Object.defineProperty(vscode.window, "activeTextEditor", {
-    value: {} as vscode.TextEditor,
+    value: {
+      document: { getText: () => "ISA*00*~" },
+      edit: async () => {
+        editCallCount += 1;
+        return true;
+      },
+    } as unknown as vscode.TextEditor,
     configurable: true,
   });
 
   const updateCalls: { key: string; value: unknown; target: vscode.ConfigurationTarget }[] = [];
-  let refreshCount = 0;
 
   vscode.workspace.getConfiguration = () => ({
     get: (key: string) => key === configurationKey ? initialValue : undefined,
@@ -128,10 +205,6 @@ async function assertToggleBehavior({
     },
   }) as unknown as vscode.WorkspaceConfiguration;
 
-  VscodeUtils.refreshEditor = async () => {
-    refreshCount += 1;
-  };
-
   await command.command();
 
   assert.deepStrictEqual(updateCalls, [{
@@ -139,5 +212,5 @@ async function assertToggleBehavior({
     value: expectedValue,
     target: vscode.ConfigurationTarget.Global,
   }]);
-  assert.strictEqual(refreshCount, 1);
+  assert.strictEqual(editCallCount, 0);
 }

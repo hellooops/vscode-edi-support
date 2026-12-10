@@ -5,7 +5,13 @@ import { EdiUtils } from "../utils/ediUtils";
 import * as constants from "../constants";
 
 export abstract class InlayHintsEdiProvider implements vscode.InlayHintsProvider, IProvidable {
-  onDidChangeInlayHints?: vscode.Event<void> | undefined;
+  private _onDidChangeInlayHints: vscode.EventEmitter<void> = new vscode.EventEmitter<void>();
+  readonly onDidChangeInlayHints: vscode.Event<void> = this._onDidChangeInlayHints.event;
+
+  public refresh(): void {
+    this._onDidChangeInlayHints.fire();
+  }
+
   async provideInlayHints(document: vscode.TextDocument, range: vscode.Range, token: vscode.CancellationToken): Promise<vscode.InlayHint[] | null | undefined> {
     if (token?.isCancellationRequested) {
       return [];
@@ -125,7 +131,13 @@ export abstract class InlayHintsEdiProvider implements vscode.InlayHintsProvider
 
   registerFunctions(): vscode.Disposable[] {
     return [
-      vscode.languages.registerInlayHintsProvider({ language: this.getLanguageId() }, this)
+      vscode.languages.registerInlayHintsProvider({ language: this.getLanguageId() }, this),
+      vscode.workspace.onDidChangeConfiguration(e => {
+        if (e.affectsConfiguration(constants.configuration.ediSupport)) {
+          this._onDidChangeInlayHints.fire();
+        }
+      }),
+      this._onDidChangeInlayHints,
     ];
   }
 }

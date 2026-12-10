@@ -17,6 +17,7 @@ suite("CodelensEdiProvider Test Suite", () => {
   let originalGetFunctionalGroupStartPosition: typeof EdiUtils.getFunctionalGroupStartPosition;
   let originalGetTransactionSetStartPosition: typeof EdiUtils.getTransactionSetStartPosition;
   let originalRegisterCodeLensProvider: typeof vscode.languages.registerCodeLensProvider;
+  let originalOnDidChangeConfiguration: typeof vscode.workspace.onDidChangeConfiguration;
 
   setup(() => {
     provider = new CodelensEdiProvider();
@@ -28,6 +29,7 @@ suite("CodelensEdiProvider Test Suite", () => {
     originalGetFunctionalGroupStartPosition = EdiUtils.getFunctionalGroupStartPosition;
     originalGetTransactionSetStartPosition = EdiUtils.getTransactionSetStartPosition;
     originalRegisterCodeLensProvider = vscode.languages.registerCodeLensProvider;
+    originalOnDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration;
   });
 
   teardown(() => {
@@ -39,6 +41,7 @@ suite("CodelensEdiProvider Test Suite", () => {
     (EdiUtils as any).getFunctionalGroupStartPosition = originalGetFunctionalGroupStartPosition;
     (EdiUtils as any).getTransactionSetStartPosition = originalGetTransactionSetStartPosition;
     vscode.languages.registerCodeLensProvider = originalRegisterCodeLensProvider;
+    (vscode.workspace as any).onDidChangeConfiguration = originalOnDidChangeConfiguration;
   });
 
   test("Should build x12 header code lenses from configuration", () => {
@@ -237,10 +240,57 @@ suite("CodelensEdiProvider Test Suite", () => {
       assert.strictEqual(codeLensProvider, provider);
       return { dispose: () => {} };
     };
+    (vscode.workspace as any).onDidChangeConfiguration = () => ({ dispose: () => {} });
 
     const result = provider.registerFunctions();
+    try {
+      // 3 registrations + configuration listener + emitter.
+      assert.strictEqual(result.length, 5);
+      assert.deepStrictEqual(registeredLanguages, [EdiType.X12, EdiType.EDIFACT, EdiType.VDA]);
+    } finally {
+      result.forEach(disposable => disposable.dispose());
+    }
+  });
 
-    assert.strictEqual(result.length, 3);
-    assert.deepStrictEqual(registeredLanguages, [EdiType.X12, EdiType.EDIFACT, EdiType.VDA]);
+  test("Should fire onDidChangeCodeLenses on ediSupport configuration change and dispose the emitter", () => {
+    let configurationListener: ((e: vscode.ConfigurationChangeEvent) => void) | undefined;
+    let configurationDisposeCount = 0;
+    vscode.languages.registerCodeLensProvider = () => ({ dispose: () => {} });
+    (vscode.workspace as any).onDidChangeConfiguration = (listener: (e: vscode.ConfigurationChangeEvent) => void) => {
+      configurationListener = listener;
+      return { dispose: () => { configurationDisposeCount += 1; } };
+    };
+
+    const emitter = (provider as any)._onDidChangeCodeLenses as vscode.EventEmitter<void>;
+    const originalEmitterDispose = emitter.dispose.bind(emitter);
+    let emitterDisposeCount = 0;
+    emitter.dispose = () => {
+      emitterDisposeCount += 1;
+      originalEmitterDispose();
+    };
+
+    const disposables = provider.registerFunctions();
+    let fireCount = 0;
+    const subscription = provider.onDidChangeCodeLenses!(() => { fireCount += 1; });
+    try {
+      assert.ok(configurationListener);
+
+      configurationListener!({ affectsConfiguration: () => false } as vscode.ConfigurationChangeEvent);
+      assert.strictEqual(fireCount, 0);
+
+      configurationListener!({
+        affectsConfiguration: (section: string) => section === constants.configuration.ediSupport,
+      } as vscode.ConfigurationChangeEvent);
+      assert.strictEqual(fireCount, 1);
+
+      provider.refresh();
+      assert.strictEqual(fireCount, 2);
+    } finally {
+      subscription.dispose();
+      disposables.forEach(disposable => disposable.dispose());
+    }
+
+    assert.strictEqual(configurationDisposeCount, 1);
+    assert.strictEqual(emitterDisposeCount, 1);
   });
 });

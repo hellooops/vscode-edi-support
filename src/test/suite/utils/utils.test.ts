@@ -123,27 +123,14 @@ suite("VscodeUtils Test Suite", () => {
     await VscodeUtils.refreshEditor();
   });
 
-  test("refreshEditor should replace the full document with its current content", async () => {
-    const content = "ISA*00*~\nGS*PO*1~";
-    let replaceArgs: { range: vscode.Range; text: string } | undefined;
-    const document = {
-      getText: () => content,
-      positionAt: (offset: number) => {
-        const safeOffset = Math.max(0, Math.min(offset, content.length));
-        const lines = content.slice(0, safeOffset).split("\n");
-        return new vscode.Position(lines.length - 1, lines[lines.length - 1].length);
-      },
-    } as vscode.TextDocument;
+  test("refreshEditor should not call editor.edit or mutate the document", async () => {
+    let editCallCount = 0;
     const editor = {
-      document,
-      edit: async (callback: (builder: vscode.TextEditorEdit) => void) => {
-        const builder = {
-          replace: (range: vscode.Range, text: string) => {
-            replaceArgs = { range, text };
-            return true;
-          },
-        } as unknown as vscode.TextEditorEdit;
-        callback(builder);
+      document: {
+        getText: () => "ISA*00*~\nGS*PO*1~",
+      } as vscode.TextDocument,
+      edit: async () => {
+        editCallCount += 1;
         return true;
       },
     } as unknown as vscode.TextEditor;
@@ -155,11 +142,6 @@ suite("VscodeUtils Test Suite", () => {
 
     await VscodeUtils.refreshEditor();
 
-    assert.ok(replaceArgs);
-    assert.strictEqual(replaceArgs!.text, content);
-    assert.strictEqual(replaceArgs!.range.start.line, 0);
-    assert.strictEqual(replaceArgs!.range.start.character, 0);
-    assert.strictEqual(replaceArgs!.range.end.line, 1);
-    assert.strictEqual(replaceArgs!.range.end.character, 8);
+    assert.strictEqual(editCallCount, 0);
   });
 });
