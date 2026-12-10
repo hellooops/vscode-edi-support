@@ -6,7 +6,7 @@ import { StringBuilder } from "../utils/utils";
 import { EdiDecorationsProviderBase } from "./ediDecorationsProviderBase";
 
 export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase {
-  static decorationTypeAfterLine = vscode.window.createTextEditorDecorationType({
+  decorationType: vscode.TextEditorDecorationType = vscode.window.createTextEditorDecorationType({
     rangeBehavior: vscode.DecorationRangeBehavior.OpenOpen,
     after: {
       margin: "0 0 0 3em",
@@ -15,31 +15,50 @@ export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase 
     }
   });
 
-  decorationType: vscode.TextEditorDecorationType = EdiDecorationsAfterLineProvider.decorationTypeAfterLine;
+  async refreshDecorations(document: vscode.TextDocument, startOffset: number, editor?: vscode.TextEditor): Promise<void> {
+    if (this.isDisposed) {
+      return;
+    }
 
-  async refreshDecorations(document: vscode.TextDocument, startOffset: number): Promise<void> {
+    if (!document || document.isClosed || (editor && editor.document !== document)) {
+      return;
+    }
+
+    if (!EdiUtils.isDocumentSupported(document)) {
+      this.clearDecorations(editor);
+      return;
+    }
+
     const enableTrailingAnnotations = !!vscode.workspace.getConfiguration(constants.configuration.ediSupport).get(constants.configuration.enableTrailingAnnotations);
     if (!enableTrailingAnnotations) {
-      this.clearDecorations();
+      this.clearDecorations(editor);
       return;
     }
 
     const { parser } = EdiUtils.getEdiParser(document);
     if (!parser) {
-      this.clearDecorations();
+      this.clearDecorations(editor);
       return;
     }
-    
+
+    const documentVersion = document.version;
     const ediDocument = await EdiUtils.getParsedEdiDocument(document);
+    const activeTextEditor = vscode.window.activeTextEditor;
+    if (this.isDisposed || document.isClosed || document.version !== documentVersion ||
+      (editor && editor.document !== document) ||
+      (!editor && activeTextEditor && activeTextEditor.document !== document)) {
+      return;
+    }
+
     if (!ediDocument) {
-      this.clearDecorations();
+      this.clearDecorations(editor);
       return;
     }
 
     const segments = ediDocument.getSegments(true);
     const { element, segment } = EdiUtils.getSegmentOrElementByPosition(startOffset, segments);
     if (!segment || !EdiUtils.isOnlySegmentInLine(document, segment)) {
-      this.clearDecorations();
+      this.clearDecorations(editor);
       return;
     }
 
@@ -54,7 +73,7 @@ export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase 
         },
         range: segmentRange
       }
-    ]);
+    ], editor);
   }
 
   private static getElementAnnotation(element: EdiElement): string {
@@ -81,9 +100,39 @@ export class EdiDecorationsAfterLineProvider extends EdiDecorationsProviderBase 
   registerDecorations(): vscode.Disposable[] {
     return [
       vscode.window.onDidChangeTextEditorSelection(async (e) => {
-        const startOffset = e.textEditor.document.offsetAt(e.selections[0].start);
-        return await this.refreshDecorations(e.textEditor.document, startOffset);
-      })
+        if (this.isDisposed) {
+          return;
+        }
+
+        const textEditor = e?.textEditor;
+        if (!textEditor?.document || textEditor.document.isClosed) {
+          return;
+        }
+
+        if (!EdiUtils.isDocumentSupported(textEditor.document)) {
+          this.clearDecorations(textEditor);
+          return;
+        }
+
+        const selection = e.selections?.[0];
+        if (!selection) {
+          return;
+        }
+
+        let startOffset: number;
+        try {
+          startOffset = textEditor.document.offsetAt(selection.start);
+        } catch {
+          return;
+        }
+
+        await this.refreshDecorations(textEditor.document, startOffset, textEditor).catch(() => undefined);
+      }),
+      {
+        dispose: () => {
+          this.dispose();
+        }
+      }
     ];
   }
 }
