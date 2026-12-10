@@ -70,7 +70,8 @@ suite("EDI Preview Webview Test Suite", () => {
       assert.ok(content.includes(`font-src ${cspSource} data:;`), `CSP should allow fonts from cspSource and data: ${content}`);
       const nonceMatch = content.match(/script-src 'nonce-([0-9a-f]+)'/);
       assert.ok(nonceMatch, `CSP script-src should contain a nonce: ${content}`);
-      assert.ok(content.includes(`script-src 'nonce-${nonceMatch![1]}' ${cspSource};`), `CSP script-src should allow cspSource: ${content}`);
+      assert.ok(content.includes(`script-src 'nonce-${nonceMatch![1]}';`), `CSP script-src should only allow the nonce: ${content}`);
+      assert.ok(!content.includes(`script-src 'nonce-${nonceMatch![1]}' ${cspSource}`), `CSP script-src should not allow cspSource: ${content}`);
       return nonceMatch![1];
     };
 
@@ -181,6 +182,7 @@ suite("EDI Preview Webview Test Suite", () => {
       createCount++;
       createdProviders.push(this);
       this.panel = {
+        viewColumn: vscode.ViewColumn.Three,
         reveal: (...args: unknown[]) => {
           revealCalls.push(args);
         },
@@ -218,7 +220,7 @@ suite("EDI Preview Webview Test Suite", () => {
       createWebview(context);
 
       assert.strictEqual(createCount, 1);
-      assert.deepStrictEqual(revealCalls, [[vscode.ViewColumn.Two, true]]);
+      assert.deepStrictEqual(revealCalls, [[vscode.ViewColumn.Three, true]]);
       assert.ok(textDocumentListener);
       assert.ok(selectionListener);
 
@@ -279,6 +281,7 @@ suite("EDI Preview Webview Test Suite", () => {
       createdProviders.push(this);
       const provider = this;
       this.panel = {
+        viewColumn: vscode.ViewColumn.Three,
         reveal: (...args: unknown[]) => {
           revealCalls.push({ provider, args });
         },
@@ -350,7 +353,7 @@ suite("EDI Preview Webview Test Suite", () => {
       assert.strictEqual(createdProviders.length, 2);
       assert.strictEqual(revealCalls.length, 1);
       assert.strictEqual(revealCalls[0].provider, createdProviders[0]);
-      assert.deepStrictEqual(revealCalls[0].args, [vscode.ViewColumn.Two, true]);
+      assert.deepStrictEqual(revealCalls[0].args, [vscode.ViewColumn.Three, true]);
 
       // edits debounce independently per URI (same fileName would collide under the old key)
       await textDocumentListener!(changeEvent(untitledDocument));
@@ -689,6 +692,94 @@ suite("EDI Preview Webview Test Suite", () => {
       WebviewProvider.prototype.onDidDispose = originalOnDidDispose;
       WebviewProvider.prototype.update = originalUpdate;
       WebviewProvider.prototype.onSelectionChange = originalOnSelectionChange;
+      createdProviders.forEach(provider => provider.disposeCallback?.());
+      previewWebviewTestHooks.resetRegistrationState();
+    }
+  });
+
+  test("disposing extension subscriptions should dispose open preview panels and clear tracked providers", () => {
+    const originalOnDidChangeTextDocument = vscode.workspace.onDidChangeTextDocument;
+    const originalOnDidChangeTextEditorSelection = vscode.window.onDidChangeTextEditorSelection;
+    const originalCreate = WebviewProvider.prototype.create;
+    const originalOnDidDispose = WebviewProvider.prototype.onDidDispose;
+    const createdProviders: WebviewProvider[] = [];
+    const panelDisposeCalls: WebviewProvider[] = [];
+    const revealCalls: Array<{ provider: WebviewProvider; args: unknown[] }> = [];
+
+    (vscode.workspace as any).onDidChangeTextDocument = () => new vscode.Disposable(() => {});
+    (vscode.window as any).onDidChangeTextEditorSelection = () => new vscode.Disposable(() => {});
+    WebviewProvider.prototype.create = function() {
+      createdProviders.push(this);
+      const provider = this;
+      const shouldThrowOnDispose = createdProviders.length === 1;
+      this.panel = {
+        viewColumn: vscode.ViewColumn.Two,
+        reveal: (...args: unknown[]) => {
+          revealCalls.push({ provider, args });
+        },
+        dispose: () => {
+          panelDisposeCalls.push(provider);
+          provider.disposeCallback?.();
+          if (shouldThrowOnDispose) {
+            throw new Error("panel dispose failed");
+          }
+        },
+        webview: {
+          postMessage: async () => true,
+        },
+      } as any;
+      return {} as vscode.WebviewPanel;
+    };
+    WebviewProvider.prototype.onDidDispose = function(callback: () => any) {
+      this.disposeCallback = callback;
+    };
+
+    const firstDocument = {
+      ...EdiMockFactory.createMockDocument("ISA*00*~", "x12"),
+      uri: vscode.Uri.parse("untitled:Untitled-1"),
+      fileName: "test.x12",
+    } as vscode.TextDocument;
+    const secondDocument = {
+      ...EdiMockFactory.createMockDocument("ISA*01*~", "x12"),
+      uri: vscode.Uri.parse("untitled:Untitled-2"),
+      fileName: "test.x12",
+    } as vscode.TextDocument;
+    const context = {
+      subscriptions: [] as vscode.Disposable[],
+    } as vscode.ExtensionContext;
+    const setActiveDocument = (document: vscode.TextDocument) => {
+      Object.defineProperty(vscode.window, "activeTextEditor", {
+        value: { document },
+        configurable: true,
+      });
+    };
+
+    try {
+      previewWebviewTestHooks.resetRegistrationState();
+
+      setActiveDocument(firstDocument);
+      createWebview(context);
+      setActiveDocument(secondDocument);
+      createWebview(context);
+
+      assert.strictEqual(createdProviders.length, 2);
+      assert.strictEqual(context.subscriptions.length, 3);
+
+      context.subscriptions.forEach(disposable => disposable.dispose());
+
+      // every open panel is disposed even when one dispose() throws
+      assert.deepStrictEqual(panelDisposeCalls, [createdProviders[0], createdProviders[1]]);
+
+      // tracked providers are cleared, so reopening creates a fresh provider instead of revealing the disposed panel
+      setActiveDocument(firstDocument);
+      createWebview(context);
+      assert.strictEqual(createdProviders.length, 3);
+      assert.deepStrictEqual(revealCalls, []);
+    } finally {
+      (vscode.workspace as any).onDidChangeTextDocument = originalOnDidChangeTextDocument;
+      (vscode.window as any).onDidChangeTextEditorSelection = originalOnDidChangeTextEditorSelection;
+      WebviewProvider.prototype.create = originalCreate;
+      WebviewProvider.prototype.onDidDispose = originalOnDidDispose;
       createdProviders.forEach(provider => provider.disposeCallback?.());
       previewWebviewTestHooks.resetRegistrationState();
     }

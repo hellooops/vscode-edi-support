@@ -50,7 +50,7 @@ export function createWebview(context: vscode.ExtensionContext) {
   const documentKey = getDocumentKey(currentDocument);
   let webviewProvider = webviewsProvidersMap.get(documentKey);
   if (webviewProvider) {
-    webviewProvider.panel?.reveal(vscode.ViewColumn.Two, true);
+    webviewProvider.panel?.reveal(webviewProvider.panel.viewColumn, true);
     return;
   }
 
@@ -106,6 +106,15 @@ export function ensurePreviewEventsRegistered(
     textDocumentDisposable.dispose();
     selectionDisposable.dispose();
     clearAllPendingPreviewUpdates();
+    const openProviders = Array.from(webviewsProvidersMap.values());
+    webviewsProvidersMap.clear();
+    openProviders.forEach(provider => {
+      try {
+        provider.panel?.dispose();
+      } catch {
+        // one panel failing to dispose must not leave the others uncleaned
+      }
+    });
     previewEventsRegistered = false;
   });
   context.subscriptions.push(textDocumentDisposable, selectionDisposable, cleanupDisposable);
