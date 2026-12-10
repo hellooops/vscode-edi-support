@@ -5,10 +5,13 @@ import type { RawReleaseSchema, RawVersionSchema, RawVersionSchemaIndex } from "
 
 export const BUILT_IN_SCHEMA_CACHE_MAX_ENTRIES = 20;
 
-// Cached values are treated as read-only by all callers in this package:
-// EdiReleaseSchema/EdiVersionSchema copy fields into new wrapper objects and
-// addQualifier() mutates only the wrapper's own `qualifiers`, never the raw
-// schema, so sharing one parsed object across parses is safe.
+// Cached values are deep-frozen on insertion, so external callers that
+// receive the shared object from getBuiltInSchema/loadBuiltInSchemaBundle
+// cannot silently mutate and poison the cache. Internal callers already
+// treat them as read-only: EdiReleaseSchema/EdiVersionSchema copy fields
+// into new wrapper objects and addQualifier() mutates only the wrapper's
+// own `qualifiers`, never the raw schema, so sharing one parsed object
+// across parses is safe.
 // Negative results (null) are cached too, so repeated lookups for unsupported
 // releases do not repeatedly hit the disk. Map insertion order is recency:
 // hits are re-inserted as most-recently-used, overflow evicts the oldest key.
@@ -33,6 +36,16 @@ function setBuiltInSchemaCacheEntry(cacheKey: string, value: unknown | null): vo
   }
 }
 
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) {
+      deepFreeze(child);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
 function readJsonFile<T>(filePath: string): T | undefined {
   const cacheKey = path.resolve(filePath);
 
@@ -48,7 +61,7 @@ function readJsonFile<T>(filePath: string): T | undefined {
     return undefined;
   }
 
-  const parsed = JSON.parse(fs.readFileSync(cacheKey, "utf8")) as T;
+  const parsed = deepFreeze(JSON.parse(fs.readFileSync(cacheKey, "utf8")) as T);
   setBuiltInSchemaCacheEntry(cacheKey, parsed);
   return parsed;
 }

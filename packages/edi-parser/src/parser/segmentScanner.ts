@@ -150,26 +150,29 @@ export class SegmentScanner {
   private static createCommentScanner(regex: RegExp): { scanRegex: RegExp; allowLeadingWhitespace: boolean } {
     const source = regex.source;
 
-    // Built-in form `(?<=^\s*?)...` / `(?<=^\s*)...`: the lookbehind anchors to the cursor and allows leading whitespace, which the whitespace skip in matchCommentAtCursor reproduces.
-    const whitespaceLookbehind = /^\(\?<=\^\\s\*\??\)/.exec(source);
-    if (whitespaceLookbehind) {
-      const rest = source.slice(whitespaceLookbehind[0].length);
-      if (!SegmentScanner.hasTopLevelAlternation(rest)) {
-        return { scanRegex: new RegExp(rest, SegmentScanner.stickyFlags(regex.flags)), allowLeadingWhitespace: true };
-      }
-    } else {
-      // Anchored-at-cursor forms `(?<=^)...` and `^...` (a leading `\s*` is kept in the pattern and consumed by the regex itself): sticky at the cursor only, without skipping whitespace.
-      const emptyLookbehind = /^\(\?<=\^\)/.exec(source);
-      const anchoredPrefixLength = emptyLookbehind ? emptyLookbehind[0].length : source.startsWith("^") ? 1 : -1;
-      if (anchoredPrefixLength >= 0) {
-        const rest = source.slice(anchoredPrefixLength);
+    // The sticky-at-cursor optimization is only safe without the multiline flag: with `m`, `^` (including inside a lookbehind) also matches after any `\n`, so converting to a cursor-only sticky regex would lose the scan-ahead-to-later-lines semantics. Multiline regexes fall through to the global fallback below with the pattern untouched.
+    if (!regex.multiline) {
+      // Built-in form `(?<=^\s*?)...` / `(?<=^\s*)...`: the lookbehind anchors to the cursor and allows leading whitespace, which the whitespace skip in matchCommentAtCursor reproduces.
+      const whitespaceLookbehind = /^\(\?<=\^\\s\*\??\)/.exec(source);
+      if (whitespaceLookbehind) {
+        const rest = source.slice(whitespaceLookbehind[0].length);
         if (!SegmentScanner.hasTopLevelAlternation(rest)) {
-          return { scanRegex: new RegExp(rest, SegmentScanner.stickyFlags(regex.flags)), allowLeadingWhitespace: false };
+          return { scanRegex: new RegExp(rest, SegmentScanner.stickyFlags(regex.flags)), allowLeadingWhitespace: true };
+        }
+      } else {
+        // Anchored-at-cursor forms `(?<=^)...` and `^...` (a leading `\s*` is kept in the pattern and consumed by the regex itself): sticky at the cursor only, without skipping whitespace.
+        const emptyLookbehind = /^\(\?<=\^\)/.exec(source);
+        const anchoredPrefixLength = emptyLookbehind ? emptyLookbehind[0].length : source.startsWith("^") ? 1 : -1;
+        if (anchoredPrefixLength >= 0) {
+          const rest = source.slice(anchoredPrefixLength);
+          if (!SegmentScanner.hasTopLevelAlternation(rest)) {
+            return { scanRegex: new RegExp(rest, SegmentScanner.stickyFlags(regex.flags)), allowLeadingWhitespace: false };
+          }
         }
       }
     }
 
-    // Anything else (unanchored, complex anchors, top-level alternation): keep the pattern untouched and search from the cursor.
+    // Anything else (unanchored, complex anchors, top-level alternation, or any multiline `^`-anchored form): keep the pattern untouched and search from the cursor.
     return { scanRegex: SegmentScanner.ensureGlobalFlag(regex), allowLeadingWhitespace: false };
   }
 

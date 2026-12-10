@@ -201,4 +201,4 @@ npm --prefix packages/edi-parser run test
 
 - Keep `dist/**/*.js`, `dist/**/*.d.ts`, `dist/schemas/**/*` and `dist/LICENSE.txt` in the published package.
 - If this package is moved out of the current repository, preserve the schema and license copy step in `scripts/copySchemas.js`.
-- The extension currently still keeps thin compatibility re-exports in `src/parser/*` and `src/schemas/schemas.ts`; these are for migration safety, not the source of truth.
+- The extension imports the parser directly from `edi-parser`; the former compatibility re-exports in `src/parser/*` and `src/schemas/schemas.ts` have been removed.

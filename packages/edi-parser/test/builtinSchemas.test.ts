@@ -231,4 +231,43 @@ suite("edi-parser built-in schema cache", () => {
     assert.strictEqual(cachedRaw.Qualifiers["Date/Time Qualifier"].ZZ, undefined);
     assert.strictEqual(getBuiltInSchema("x12", "00401"), cachedRaw);
   });
+
+  test("should deep-freeze cached built-in schemas returned to callers", () => {
+    const schema = getBuiltInSchema("x12", "00401") as any;
+    const bundle = loadBuiltInSchemaBundle({ ediType: "x12", release: "00401", version: "850" }) as any;
+
+    assert.ok(schema);
+    assert.ok(bundle?.versionSchema);
+    assert.strictEqual(bundle.releaseSchema, schema);
+
+    assert.ok(Object.isFrozen(schema));
+    assert.ok(Object.isFrozen(schema.Qualifiers));
+    assert.ok(Object.isFrozen(schema.Segments));
+    assert.ok(Object.isFrozen(bundle.versionSchema));
+    assert.ok(Object.isFrozen(bundle.versionSchema.TransactionSet));
+    assert.ok(Object.isFrozen(bundle.versionSchema.TransactionSet[0]));
+
+    const qualifierCodes = schema.Qualifiers[Object.keys(schema.Qualifiers)[0]];
+    const qualifierCode = Object.keys(qualifierCodes)[0];
+    assert.ok(Object.isFrozen(qualifierCodes));
+
+    const segment = Object.values(schema.Segments).find(
+      (candidate: any) => Array.isArray(candidate.Elements) && candidate.Elements.length > 0,
+    ) as any;
+    assert.ok(segment);
+    assert.ok(Object.isFrozen(segment));
+    assert.ok(Object.isFrozen(segment.Elements));
+    assert.ok(Object.isFrozen(segment.Elements[0]));
+
+    assert.throws(() => { schema.Release = "99999"; }, TypeError);
+    assert.throws(() => { qualifierCodes[qualifierCode] = "mutated"; }, TypeError);
+    assert.throws(() => { segment.Mutated = true; }, TypeError);
+    assert.throws(() => { segment.Elements[0].Desc = "mutated"; }, TypeError);
+    assert.throws(() => { bundle.versionSchema.TransactionSet.push({ Id: "XX" }); }, TypeError);
+
+    // The shared cache entry must be untouched by the attempted mutations.
+    assert.strictEqual(schema.Release, "00401");
+    assert.strictEqual(getBuiltInSchema("x12", "00401"), schema);
+    assert.strictEqual(loadBuiltInSchemaBundle({ ediType: "x12", release: "00401", version: "850" })?.releaseSchema, schema);
+  });
 });

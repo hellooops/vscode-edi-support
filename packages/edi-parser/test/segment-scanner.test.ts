@@ -449,6 +449,58 @@ suite("edi-parser segment scanner", () => {
     assert.strictEqual(atCursorScanner.next(), undefined);
   });
 
+  test("should match a comment on a later line for a multiline anchored custom comment regex", () => {
+    const scanner = new SegmentScanner(
+      "ISA*00*~\n// later\nGS*PO*1~",
+      /\b([\s\S]*?)(~|$)/g,
+      /^\/\/.*/gm,
+    );
+
+    // The multiline `^` keeps its scan-ahead semantics, so the comment on
+    // the following line is found from the cursor instead of requiring
+    // the comment to start exactly at the cursor.
+    assert.deepStrictEqual(scanner.next(), {
+      type: "comment",
+      startIndex: 9,
+      endIndex: 16,
+      value: "// later",
+    });
+    assert.deepStrictEqual(scanner.next(), {
+      type: "segment",
+      startIndex: 18,
+      endingDelimiter: "~",
+      value: "GS*PO*1~",
+    });
+    assert.strictEqual(scanner.next(), undefined);
+  });
+
+  test("should match a comment on a later line for multiline lookbehind-anchored custom comment regexes", () => {
+    for (const createCommentRegex of [() => /(?<=^)\/\/.*/gm, () => /(?<=^\s*?)\/\/.*/gm]) {
+      const scanner = new SegmentScanner(
+        "ISA*00*~\n// later\nGS*PO*1~",
+        /\b([\s\S]*?)(~|$)/g,
+        createCommentRegex(),
+      );
+
+      // `^` inside the lookbehind respects `m` and matches after `\n`, so
+      // the comment on the following line is found by scanning ahead from
+      // the cursor instead of requiring it to start exactly at the cursor.
+      assert.deepStrictEqual(scanner.next(), {
+        type: "comment",
+        startIndex: 9,
+        endIndex: 16,
+        value: "// later",
+      });
+      assert.deepStrictEqual(scanner.next(), {
+        type: "segment",
+        startIndex: 18,
+        endingDelimiter: "~",
+        value: "GS*PO*1~",
+      });
+      assert.strictEqual(scanner.next(), undefined);
+    }
+  });
+
   test("should not throw for a comment regex with nested parentheses in its lookbehind", () => {
     const scanner = new SegmentScanner(
       "  // note\nISA*00*~",
