@@ -62,7 +62,8 @@ suite("EDI Preview Webview Test Suite", () => {
 
       assert.strictEqual(textDocumentListenerRegistrations, 1);
       assert.strictEqual(selectionListenerRegistrations, 1);
-      assert.strictEqual(context.subscriptions.length, 2);
+      // text document listener + selection listener + cleanup disposable that clears pending debounce timers
+      assert.strictEqual(context.subscriptions.length, 3);
     } finally {
       (vscode.workspace as any).onDidChangeTextDocument = originalOnDidChangeTextDocument;
       (vscode.window as any).onDidChangeTextEditorSelection = originalOnDidChangeTextEditorSelection;
@@ -133,6 +134,7 @@ suite("EDI Preview Webview Test Suite", () => {
 
     try {
       previewWebviewTestHooks.resetRegistrationState();
+      previewWebviewTestHooks.setDocumentChangeDebounceDelay(15);
       Object.defineProperty(vscode.window, "activeTextEditor", {
         value: { document },
         configurable: true,
@@ -146,6 +148,8 @@ suite("EDI Preview Webview Test Suite", () => {
       assert.ok(selectionListener);
 
       await textDocumentListener!({ document } as vscode.TextDocumentChangeEvent);
+      // debounced: update should not have fired synchronously
+      assert.strictEqual(updateCount, 0);
       await selectionListener!({
         textEditor: {
           document,
@@ -154,8 +158,9 @@ suite("EDI Preview Webview Test Suite", () => {
         kind: vscode.TextEditorSelectionChangeKind.Command,
       } as unknown as vscode.TextEditorSelectionChangeEvent);
 
-      assert.strictEqual(updateCount, 1);
       assert.strictEqual(selectionCount, 1);
+      await waitForCondition(() => updateCount === 1);
+      assert.strictEqual(updateCount, 1);
 
       createdProviders[0].disposeCallback?.();
 
@@ -333,6 +338,9 @@ suite("EDI Preview Webview Test Suite", () => {
 
       panelDisposeListeners.forEach(listener => listener());
       assert.deepStrictEqual(shownMessages, ["hello", "debug", "disposed"]);
+      assert.strictEqual((provider as any).webviewReady, false);
+      assert.strictEqual((provider as any).pendingDocumentMessage, undefined);
+      assert.strictEqual((provider as any).pendingActiveMessage, undefined);
       assert.strictEqual(messageDisposableDisposed, true);
       assert.strictEqual(extensionContext.subscriptions.length, 0);
     } finally {
@@ -367,7 +375,599 @@ suite("EDI Preview Webview Test Suite", () => {
       (EdiUtils as any).getEdiParser = originalGetEdiParser;
     }
   });
+
+  test("onDidChangeTextDocument should ignore empty contentChanges, debounce rapid edits and cancel pending updates on disposal", async () => {
+    const originalOnDidChangeTextDocument = vscode.workspace.onDidChangeTextDocument;
+    const originalOnDidChangeTextEditorSelection = vscode.window.onDidChangeTextEditorSelection;
+    const originalCreate = WebviewProvider.prototype.create;
+    const originalOnDidDispose = WebviewProvider.prototype.onDidDispose;
+    const originalUpdate = WebviewProvider.prototype.update;
+    const originalOnSelectionChange = WebviewProvider.prototype.onSelectionChange;
+    let textDocumentListener: ((event: vscode.TextDocumentChangeEvent) => unknown) | undefined;
+    const createdProviders: WebviewProvider[] = [];
+    let updateCount = 0;
+    let lastUpdatedDocument: vscode.TextDocument | undefined;
+
+    (vscode.workspace as any).onDidChangeTextDocument = (listener: (event: vscode.TextDocumentChangeEvent) => unknown) => {
+      textDocumentListener = listener;
+      return new vscode.Disposable(() => {});
+    };
+    (vscode.window as any).onDidChangeTextEditorSelection = () => new vscode.Disposable(() => {});
+    WebviewProvider.prototype.create = function() {
+      createdProviders.push(this);
+      this.panel = {
+        webview: {
+          postMessage: async () => true,
+        },
+      } as any;
+      return {} as vscode.WebviewPanel;
+    };
+    WebviewProvider.prototype.onDidDispose = function(callback: () => any) {
+      this.disposeCallback = callback;
+    };
+    WebviewProvider.prototype.update = async function(document: vscode.TextDocument) {
+      updateCount++;
+      lastUpdatedDocument = document;
+      return [];
+    };
+    WebviewProvider.prototype.onSelectionChange = async function() {};
+
+    const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    const context = {
+      subscriptions: [] as vscode.Disposable[],
+    } as vscode.ExtensionContext;
+    const changeEvent = (doc: vscode.TextDocument, contentChanges?: unknown) =>
+      ({ document: doc, contentChanges } as unknown as vscode.TextDocumentChangeEvent);
+
+    try {
+      previewWebviewTestHooks.resetRegistrationState();
+      previewWebviewTestHooks.setDocumentChangeDebounceDelay(15);
+      assert.strictEqual(previewWebviewTestHooks.getDocumentChangeDebounceDelay(), 15);
+      Object.defineProperty(vscode.window, "activeTextEditor", {
+        value: { document },
+        configurable: true,
+      });
+
+      createWebview(context);
+      assert.ok(textDocumentListener);
+      assert.strictEqual(createdProviders.length, 1);
+
+      // empty contentChanges are ignored
+      await textDocumentListener!(changeEvent(document, []));
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), false);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      assert.strictEqual(updateCount, 0);
+
+      // rapid edits are debounced into a single update with the latest document
+      const secondDocument = EdiMockFactory.createMockDocument("ISA*01*~", "x12");
+      const thirdDocument = EdiMockFactory.createMockDocument("ISA*02*~", "x12");
+      const fourthDocument = EdiMockFactory.createMockDocument("ISA*03*~", "x12");
+      await textDocumentListener!(changeEvent(secondDocument, [{}]));
+      await textDocumentListener!(changeEvent(thirdDocument, [{}]));
+      await textDocumentListener!(changeEvent(fourthDocument, [{}]));
+      assert.strictEqual(updateCount, 0);
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), true);
+      assert.strictEqual(previewWebviewTestHooks.getPendingUpdateCount(), 1);
+      await waitForCondition(() => updateCount === 1);
+      assert.strictEqual(updateCount, 1);
+      assert.strictEqual(lastUpdatedDocument, fourthDocument);
+
+      // panel disposal cancels a pending debounced update
+      await textDocumentListener!(changeEvent(document, [{}]));
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), true);
+      createdProviders[0].disposeCallback?.();
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), false);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      assert.strictEqual(updateCount, 1);
+
+      // disposing extension subscriptions also cancels pending updates
+      createWebview(context);
+      assert.strictEqual(createdProviders.length, 2);
+      await textDocumentListener!(changeEvent(document, [{}]));
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), true);
+      context.subscriptions.forEach(disposable => disposable.dispose());
+      assert.strictEqual(previewWebviewTestHooks.hasPendingUpdate(document.fileName), false);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      assert.strictEqual(updateCount, 1);
+    } finally {
+      (vscode.workspace as any).onDidChangeTextDocument = originalOnDidChangeTextDocument;
+      (vscode.window as any).onDidChangeTextEditorSelection = originalOnDidChangeTextEditorSelection;
+      WebviewProvider.prototype.create = originalCreate;
+      WebviewProvider.prototype.onDidDispose = originalOnDidDispose;
+      WebviewProvider.prototype.update = originalUpdate;
+      WebviewProvider.prototype.onSelectionChange = originalOnSelectionChange;
+      createdProviders.forEach(provider => provider.disposeCallback?.());
+      previewWebviewTestHooks.resetRegistrationState();
+    }
+  });
+
+  test("WebviewProvider update should bail out when document version changes during parsing or document is closed", async () => {
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+    const ediDocument = createPreviewTestDocument();
+    let parseBehaviour: "stale" | "closed" | "valid" = "stale";
+
+    try {
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: {},
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = async (doc: any) => {
+        if (parseBehaviour === "stale") {
+          doc.version++;
+        } else if (parseBehaviour === "closed") {
+          doc.isClosed = true;
+        }
+        return ediDocument;
+      };
+
+      const staleDocument = EdiMockFactory.createMockDocument("ISA*00*~", "x12") as any;
+      await provider.update(staleDocument);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual(provider.ediDocument, undefined);
+      assert.strictEqual((provider as any).previewDocument, undefined);
+
+      parseBehaviour = "closed";
+      const closedDocument = EdiMockFactory.createMockDocument("ISA*00*~", "x12") as any;
+      await provider.update(closedDocument);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual(provider.ediDocument, undefined);
+      assert.strictEqual((provider as any).previewDocument, undefined);
+
+      parseBehaviour = "valid";
+      const validDocument = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+      await provider.update(validDocument);
+      assert.strictEqual(postedMessages.length, 1);
+      assert.strictEqual(postedMessages[0].name, "fileChange");
+      assert.strictEqual(provider.ediDocument, ediDocument);
+      assert.ok((provider as any).previewDocument);
+    } finally {
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+    }
+  });
+
+  test("WebviewProvider onSelectionChange should no-op before ediDocument is loaded", async () => {
+    const originalGetSegmentOrElementByPosition = EdiUtils.getSegmentOrElementByPosition;
+    const postedMessages: unknown[] = [];
+    let positionLookupCount = 0;
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+
+    try {
+      (EdiUtils as any).getSegmentOrElementByPosition = () => {
+        positionLookupCount++;
+        return {};
+      };
+
+      await provider.onSelectionChange(0);
+      assert.strictEqual(positionLookupCount, 0);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual(provider.ediDocument, undefined);
+    } finally {
+      (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
+    }
+  });
+
+  test("WebviewProvider onSelectionChange should deduplicate same element, post for a different element and repost after fileChange", async () => {
+    const originalGetSegmentOrElementByPosition = EdiUtils.getSegmentOrElementByPosition;
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+
+    const ediDocument = createPreviewTestDocument();
+    const segment = ediDocument.interchanges[0].startSegment!;
+    const { EdiElement, ElementType } = require("../../parser/entities") as typeof import("../../parser/entities");
+    const secondElement = new EdiElement(segment, ElementType.dataElement, 4, 6, "*", "ISA", segment.startIndex, "02");
+    segment.elements = [...segment.elements, secondElement];
+    provider.ediDocument = ediDocument;
+
+    try {
+      (EdiUtils as any).getSegmentOrElementByPosition = (offset: number) =>
+        offset >= 10
+          ? { segment, element: secondElement }
+          : { segment, element: segment.elements[0] };
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: {},
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = async () => ediDocument;
+
+      await provider.onSelectionChange(0);
+      assert.strictEqual(postedMessages.length, 1);
+      assert.deepStrictEqual(postedMessages[0], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
+
+      // moving within the same element does not post again
+      await provider.onSelectionChange(1);
+      await provider.onSelectionChange(2);
+      assert.strictEqual(postedMessages.length, 1);
+
+      // moving to a different element posts again
+      await provider.onSelectionChange(10);
+      assert.strictEqual(postedMessages.length, 2);
+      assert.deepStrictEqual(postedMessages[1], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA02:4:6",
+        },
+      });
+      await provider.onSelectionChange(11);
+      assert.strictEqual(postedMessages.length, 2);
+
+      // a new fileChange document resets deduplication
+      const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+      await provider.update(document);
+      assert.strictEqual(postedMessages.length, 3);
+      assert.strictEqual(postedMessages[2].name, "fileChange");
+
+      await provider.onSelectionChange(11);
+      assert.strictEqual(postedMessages.length, 4);
+      assert.deepStrictEqual(postedMessages[3], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA02:4:6",
+        },
+      });
+      await provider.onSelectionChange(12);
+      assert.strictEqual(postedMessages.length, 4);
+    } finally {
+      (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+    }
+  });
+
+  test("debounced update should not surface an unhandled rejection when update rejects", async () => {
+    const originalOnDidChangeTextDocument = vscode.workspace.onDidChangeTextDocument;
+    const originalOnDidChangeTextEditorSelection = vscode.window.onDidChangeTextEditorSelection;
+    const originalCreate = WebviewProvider.prototype.create;
+    const originalOnDidDispose = WebviewProvider.prototype.onDidDispose;
+    const originalUpdate = WebviewProvider.prototype.update;
+    const originalOnSelectionChange = WebviewProvider.prototype.onSelectionChange;
+    let textDocumentListener: ((event: vscode.TextDocumentChangeEvent) => unknown) | undefined;
+    const createdProviders: WebviewProvider[] = [];
+    let updateCount = 0;
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    (process as any).on("unhandledRejection", onUnhandledRejection);
+
+    (vscode.workspace as any).onDidChangeTextDocument = (listener: (event: vscode.TextDocumentChangeEvent) => unknown) => {
+      textDocumentListener = listener;
+      return new vscode.Disposable(() => {});
+    };
+    (vscode.window as any).onDidChangeTextEditorSelection = () => new vscode.Disposable(() => {});
+    WebviewProvider.prototype.create = function() {
+      createdProviders.push(this);
+      this.panel = {
+        webview: {
+          postMessage: async () => true,
+        },
+      } as any;
+      return {} as vscode.WebviewPanel;
+    };
+    WebviewProvider.prototype.onDidDispose = function(callback: () => any) {
+      this.disposeCallback = callback;
+    };
+    WebviewProvider.prototype.update = async function() {
+      updateCount++;
+      throw new Error("parse failed");
+    };
+    WebviewProvider.prototype.onSelectionChange = async function() {};
+
+    const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    const context = {
+      subscriptions: [] as vscode.Disposable[],
+    } as vscode.ExtensionContext;
+
+    try {
+      previewWebviewTestHooks.resetRegistrationState();
+      previewWebviewTestHooks.setDocumentChangeDebounceDelay(15);
+      Object.defineProperty(vscode.window, "activeTextEditor", {
+        value: { document },
+        configurable: true,
+      });
+
+      createWebview(context);
+      assert.ok(textDocumentListener);
+
+      await textDocumentListener!({
+        document,
+        contentChanges: [{}],
+      } as unknown as vscode.TextDocumentChangeEvent);
+      await waitForCondition(() => updateCount === 1);
+      assert.strictEqual(updateCount, 1);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      assert.deepStrictEqual(unhandledRejections, []);
+    } finally {
+      (process as any).removeListener("unhandledRejection", onUnhandledRejection);
+      (vscode.workspace as any).onDidChangeTextDocument = originalOnDidChangeTextDocument;
+      (vscode.window as any).onDidChangeTextEditorSelection = originalOnDidChangeTextEditorSelection;
+      WebviewProvider.prototype.create = originalCreate;
+      WebviewProvider.prototype.onDidDispose = originalOnDidDispose;
+      WebviewProvider.prototype.update = originalUpdate;
+      WebviewProvider.prototype.onSelectionChange = originalOnSelectionChange;
+      createdProviders.forEach(provider => provider.disposeCallback?.());
+      previewWebviewTestHooks.resetRegistrationState();
+    }
+  });
+
+  test("WebviewProvider update and onSelectionChange should bail out when panel is disposed or document is closed before or during execution", async () => {
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const originalGetSegmentOrElementByPosition = EdiUtils.getSegmentOrElementByPosition;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+
+    const ediDocument = createPreviewTestDocument();
+    const segment = ediDocument.interchanges[0].startSegment!;
+    let parserCalls = 0;
+    let parsedCalls = 0;
+    let segmentLookupCalls = 0;
+    let disposeDuringParse = false;
+    let disposeDuringSelection = false;
+
+    try {
+      (EdiUtils as any).getEdiParser = () => {
+        parserCalls++;
+        return {
+          parser: {},
+          ediType: EdiType.X12,
+        };
+      };
+      (EdiUtils as any).getParsedEdiDocument = async () => {
+        parsedCalls++;
+        if (disposeDuringParse) {
+          (provider as any).panelDisposed = true;
+        }
+        return ediDocument;
+      };
+      (EdiUtils as any).getSegmentOrElementByPosition = () => {
+        segmentLookupCalls++;
+        if (disposeDuringSelection) {
+          (provider as any).panelDisposed = true;
+        }
+        return { segment, element: segment.elements[0] };
+      };
+
+      // closed before parsing: the pre-parse guard must not call the parser at all
+      const closedDocument = EdiMockFactory.createMockDocument("ISA*00*~", "x12") as any;
+      closedDocument.isClosed = true;
+      assert.deepStrictEqual(await provider.update(closedDocument), []);
+      assert.strictEqual(parserCalls, 0);
+      assert.strictEqual(parsedCalls, 0);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual(provider.ediDocument, undefined);
+
+      // panelDisposed before parsing
+      (provider as any).panelDisposed = true;
+      assert.deepStrictEqual(await provider.update(EdiMockFactory.createMockDocument("ISA*00*~", "x12")), []);
+      assert.strictEqual(parserCalls, 0);
+      assert.strictEqual(parsedCalls, 0);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual(provider.ediDocument, undefined);
+
+      // panelDisposed during parsing
+      (provider as any).panelDisposed = false;
+      disposeDuringParse = true;
+      await provider.update(EdiMockFactory.createMockDocument("ISA*00*~", "x12"));
+      assert.strictEqual(parserCalls, 1);
+      assert.strictEqual(parsedCalls, 1);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual(provider.ediDocument, undefined);
+      disposeDuringParse = false;
+      (provider as any).panelDisposed = false;
+
+      // valid update loads the document for the selection scenarios
+      await provider.update(EdiMockFactory.createMockDocument("ISA*00*~", "x12"));
+      assert.strictEqual(parserCalls, 2);
+      assert.strictEqual(parsedCalls, 2);
+      assert.strictEqual(postedMessages.length, 1);
+      assert.strictEqual(postedMessages[0].name, "fileChange");
+      assert.strictEqual(provider.ediDocument, ediDocument);
+
+      // panelDisposed during selection lookup: no active message is posted
+      disposeDuringSelection = true;
+      await provider.onSelectionChange(0);
+      assert.strictEqual(segmentLookupCalls, 1);
+      assert.strictEqual(postedMessages.length, 1);
+      disposeDuringSelection = false;
+      (provider as any).panelDisposed = false;
+
+      // panelDisposed before selection: lookup must not run
+      (provider as any).panelDisposed = true;
+      await provider.onSelectionChange(0);
+      assert.strictEqual(segmentLookupCalls, 1);
+      assert.strictEqual(postedMessages.length, 1);
+    } finally {
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+      (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
+    }
+  });
+
+  test("WebviewProvider onSelectionChange should post undefined segment and element once and deduplicate the next call", async () => {
+    const originalGetSegmentOrElementByPosition = EdiUtils.getSegmentOrElementByPosition;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+
+    const ediDocument = createPreviewTestDocument();
+    const segment = ediDocument.interchanges[0].startSegment!;
+    provider.ediDocument = ediDocument;
+    let returnSegment = false;
+
+    try {
+      (EdiUtils as any).getSegmentOrElementByPosition = () =>
+        returnSegment
+          ? { segment, element: segment.elements[0] }
+          : { segment: undefined, element: undefined };
+
+      await provider.onSelectionChange(999);
+      assert.strictEqual(postedMessages.length, 1);
+      assert.deepStrictEqual(postedMessages[0], {
+        name: "active",
+        data: {
+          segmentNodeKey: undefined,
+          elementNodeKey: undefined,
+        },
+      });
+
+      await provider.onSelectionChange(1000);
+      assert.strictEqual(postedMessages.length, 1);
+
+      returnSegment = true;
+      await provider.onSelectionChange(0);
+      assert.strictEqual(postedMessages.length, 2);
+      assert.deepStrictEqual(postedMessages[1], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
+    } finally {
+      (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
+    }
+  });
+
+  test("WebviewProvider should not flush a pre-fileChange selection after fileChange and should not flush pending messages after dispose", async () => {
+    const originalGetSegmentOrElementByPosition = EdiUtils.getSegmentOrElementByPosition;
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = false;
+
+    const ediDocument = createPreviewTestDocument();
+    const segment = ediDocument.interchanges[0].startSegment!;
+    provider.ediDocument = ediDocument;
+
+    try {
+      (EdiUtils as any).getSegmentOrElementByPosition = () => ({ segment, element: segment.elements[0] });
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: {},
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = async () => ediDocument;
+
+      // queued while the webview is not ready yet
+      await provider.onSelectionChange(0);
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual((provider as any).pendingActiveMessage?.name, "active");
+
+      // posting a new fileChange clears the stale pending selection
+      await provider.update(EdiMockFactory.createMockDocument("ISA*00*~", "x12"));
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual((provider as any).pendingActiveMessage, undefined);
+      assert.strictEqual((provider as any).pendingDocumentMessage?.name, "fileChange");
+
+      (provider as any).webviewReady = true;
+      await (provider as any).flushPendingMessages();
+      assert.strictEqual(postedMessages.length, 1);
+      assert.strictEqual(postedMessages[0].name, "fileChange");
+
+      // a disposed panel must not flush queued messages even when marked ready
+      (provider as any).webviewReady = false;
+      await provider.onSelectionChange(0);
+      assert.strictEqual((provider as any).pendingActiveMessage?.name, "active");
+      assert.strictEqual(postedMessages.length, 1);
+      (provider as any).webviewReady = true;
+      (provider as any).panelDisposed = true;
+      await (provider as any).flushPendingMessages();
+      assert.strictEqual(postedMessages.length, 1);
+    } finally {
+      (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+    }
+  });
 });
+
+async function waitForCondition(condition: () => boolean, timeoutMs: number = 500) {
+  const start = Date.now();
+  while (!condition()) {
+    if (Date.now() - start > timeoutMs) {
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
 
 function createPreviewTestDocument() {
   const {

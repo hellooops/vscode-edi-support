@@ -36,6 +36,8 @@ export default class WebviewProvider {
   private webviewReady: boolean = false;
   private pendingDocumentMessage?: VcmDocument;
   private pendingActiveMessage?: VcmActiveContext;
+  private lastPostedSelection?: { segmentNodeKey: string | undefined; elementNodeKey: string | undefined };
+  private panelDisposed: boolean = false;
 
   constructor(fileName: string, extensionContext: vscode.ExtensionContext) {
     this.fileName = fileName;
@@ -43,6 +45,11 @@ export default class WebviewProvider {
   }
 
   create(document: vscode.TextDocument) {
+    this.panelDisposed = false;
+    this.webviewReady = false;
+    this.pendingDocumentMessage = undefined;
+    this.pendingActiveMessage = undefined;
+    this.lastPostedSelection = undefined;
     const panel = vscode.window.createWebviewPanel(
       constants.webviews.previewViewType,
       `Preview ${this.fileName}`,
@@ -100,28 +107,42 @@ export default class WebviewProvider {
     });
 
     panel.onDidDispose(() => {
+      this.panelDisposed = true;
+      this.webviewReady = false;
+      this.pendingDocumentMessage = undefined;
+      this.pendingActiveMessage = undefined;
+      this.lastPostedSelection = undefined;
       messageDisposable.dispose();
       this.disposeCallback && this.disposeCallback();
     });
 
     this.panel = panel;
 
-    this.update(document);
+    this.update(document).catch(() => undefined);
     return panel;
   }
 
   async update(document: vscode.TextDocument) {
+    if (this.panelDisposed || document.isClosed) {
+      return [];
+    }
     const { parser, ediType } = EdiUtils.getEdiParser(document)!;
     if (!parser) {
       return [];
     }
   
+    const documentVersion = document.version;
     const ediDocument = await EdiUtils.getParsedEdiDocument(document);
+    if (document.version !== documentVersion || document.isClosed || this.panelDisposed) {
+      return [];
+    }
     if (!ediDocument) {
       return [];
     }
     this.ediDocument = ediDocument;
     this.previewDocument = buildPreviewDocument(ediDocument, ediType as EdiTypeValue);
+    this.lastPostedSelection = undefined;
+    this.pendingActiveMessage = undefined;
     const vcm: VcmDocument = {
       name: "fileChange",
       data: this.previewDocument
@@ -130,12 +151,28 @@ export default class WebviewProvider {
   }
 
   async onSelectionChange(startOffset: number) {
-    const { element, segment } = EdiUtils.getSegmentOrElementByPosition(startOffset, this.ediDocument?.getSegments()!);
+    if (!this.ediDocument || this.panelDisposed) {
+      return;
+    }
+    const { element, segment } = EdiUtils.getSegmentOrElementByPosition(startOffset, this.ediDocument.getSegments());
+    if (this.panelDisposed) {
+      return;
+    }
+    const segmentNodeKey = segment ? getSegmentNodeKey(segment) : undefined;
+    const elementNodeKey = segment && element ? getElementNodeKey(segment, element) : undefined;
+    if (
+      this.lastPostedSelection &&
+      this.lastPostedSelection.segmentNodeKey === segmentNodeKey &&
+      this.lastPostedSelection.elementNodeKey === elementNodeKey
+    ) {
+      return;
+    }
+    this.lastPostedSelection = { segmentNodeKey, elementNodeKey };
     const vcm: VcmActiveContext = {
       name: "active",
       data: {
-        segmentNodeKey: segment ? getSegmentNodeKey(segment) : undefined,
-        elementNodeKey: segment && element ? getElementNodeKey(segment, element) : undefined
+        segmentNodeKey,
+        elementNodeKey
       }
     };
     await this.postMessageWhenReady(vcm);
@@ -159,7 +196,7 @@ export default class WebviewProvider {
   }
 
   private async flushPendingMessages() {
-    if (!this.panel || !this.webviewReady) {
+    if (!this.panel || !this.webviewReady || this.panelDisposed) {
       return;
     }
 
