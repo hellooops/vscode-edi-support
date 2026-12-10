@@ -52,13 +52,13 @@ export class EdiUtils {
     elementAttribute: new vscode.ThemeIcon(constants.themeIcons.mention),
   };
 
-  static isX12(document: vscode.TextDocument): boolean {
-    if (document.languageId === EdiType.X12) {
-      return true;
-    }
-
+  static isX12(document: vscode.TextDocument | undefined | null): boolean {
     if (!document) {
       return false;
+    }
+
+    if (document.languageId === EdiType.X12) {
+      return true;
     }
 
     const content = document.getText();
@@ -69,13 +69,13 @@ export class EdiUtils {
     return isX12Text(content);
   }
 
-  static isEdifact(document: vscode.TextDocument): boolean {
-    if (document.languageId === EdiType.EDIFACT) {
-      return true;
-    }
-
+  static isEdifact(document: vscode.TextDocument | undefined | null): boolean {
     if (!document) {
       return false;
+    }
+
+    if (document.languageId === EdiType.EDIFACT) {
+      return true;
     }
 
     const content = document.getText();
@@ -86,13 +86,13 @@ export class EdiUtils {
     return isEdifactText(content);
   }
 
-  static isVda(document: vscode.TextDocument): boolean {
-    if (document.languageId === EdiType.VDA) {
-      return true;
-    }
-
+  static isVda(document: vscode.TextDocument | undefined | null): boolean {
     if (!document) {
       return false;
+    }
+
+    if (document.languageId === EdiType.VDA) {
+      return true;
     }
 
     const content = document.getText();
@@ -132,7 +132,7 @@ export class EdiUtils {
 
     const ediType = parserCache.result.ediType;
     if (ediType !== EdiType.UNKNOWN && document.languageId !== ediType) {
-      vscode.languages.setTextDocumentLanguage(document, ediType);
+      Promise.resolve(vscode.languages.setTextDocumentLanguage(document, ediType)).catch(() => undefined);
     }
 
     return parserCache.result;

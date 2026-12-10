@@ -54,6 +54,15 @@ suite("EdiUtils Test Suite", () => {
       assert.strictEqual(EdiUtils.isVda(EdiMockFactory.createMockDocument("71103....", "plaintext")), true);
     });
 
+    test("isX12/isEdifact/isVda should return false for undefined and null without throwing", () => {
+      assert.strictEqual(EdiUtils.isX12(undefined), false);
+      assert.strictEqual(EdiUtils.isEdifact(undefined), false);
+      assert.strictEqual(EdiUtils.isVda(undefined), false);
+      assert.strictEqual(EdiUtils.isX12(null), false);
+      assert.strictEqual(EdiUtils.isEdifact(null), false);
+      assert.strictEqual(EdiUtils.isVda(null), false);
+    });
+
     test("isDocumentSupported and isLanguageSupported should work", () => {
       const unsupported = EdiMockFactory.createMockDocument("ABC", "plaintext");
       const supported = EdiMockFactory.createMockDocument("ISA*00*...~", "plaintext");
@@ -96,6 +105,40 @@ suite("EdiUtils Test Suite", () => {
       assert.strictEqual(first.ediType, EdiType.X12);
       assert.strictEqual(first.parser === second.parser, true);
       assert.strictEqual(setLanguageCallCount >= 1, true);
+    });
+
+    test("getEdiParser should not cause unhandled rejection when setTextDocumentLanguage rejects", async () => {
+      const doc = EdiMockFactory.createMockDocument("ISA*00*...~", "plaintext");
+      vscode.languages.setTextDocumentLanguage = async () => {
+        throw new Error("document closed");
+      };
+
+      let unhandledRejection: unknown;
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejection = reason;
+      };
+      process.on("unhandledRejection", onUnhandledRejection);
+      try {
+        const result = EdiUtils.getEdiParser(doc);
+
+        assert.strictEqual(result.ediType, EdiType.X12);
+        assert.strictEqual(result.parser instanceof X12Parser, true);
+
+        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+        assert.strictEqual(unhandledRejection, undefined);
+      } finally {
+        process.off("unhandledRejection", onUnhandledRejection);
+      }
+    });
+
+    test("getEdiParser should not throw when setTextDocumentLanguage returns undefined", () => {
+      const doc = EdiMockFactory.createMockDocument("ISA*00*...~", "plaintext");
+      vscode.languages.setTextDocumentLanguage = () => undefined as any;
+
+      const result = EdiUtils.getEdiParser(doc);
+
+      assert.strictEqual(result.ediType, EdiType.X12);
+      assert.strictEqual(result.parser instanceof X12Parser, true);
     });
 
     test("clearCache should force parser recreation", () => {
