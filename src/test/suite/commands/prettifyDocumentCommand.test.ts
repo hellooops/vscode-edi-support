@@ -72,12 +72,120 @@ suite("PrettifyDocumentCommand Test Suite", () => {
 
     assert.strictEqual(editor.getContent(), "ISA~\nGS~\n");
   });
+
+  test("Should abort when the active editor switches while parsing is in flight", async () => {
+    const editor = createEditableEditor("ISA~GS~");
+    const otherEditor = createEditableEditor("OTHER~");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: editor.editor,
+      configurable: true,
+    });
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {
+        parse: async () => {
+          Object.defineProperty(vscode.window, "activeTextEditor", {
+            value: otherEditor.editor,
+            configurable: true,
+          });
+          return {
+            getFormatString: () => "ISA~\nGS~\n",
+          };
+        },
+      },
+    });
+
+    const command = new PrettifyDocumentCommand();
+    await command.command();
+
+    assert.strictEqual(editor.getContent(), "ISA~GS~");
+    assert.strictEqual(otherEditor.getContent(), "OTHER~");
+  });
+
+  test("Should abort when the document version changes while parsing is in flight", async () => {
+    const editor = createEditableEditor("ISA~GS~");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: editor.editor,
+      configurable: true,
+    });
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {
+        parse: async () => {
+          (editor.document as any).version = 2;
+          return {
+            getFormatString: () => "ISA~\nGS~\n",
+          };
+        },
+      },
+    });
+
+    const command = new PrettifyDocumentCommand();
+    await command.command();
+
+    assert.strictEqual(editor.getContent(), "ISA~GS~");
+  });
+
+  test("Should abort when the document is closed while parsing is in flight", async () => {
+    const editor = createEditableEditor("ISA~GS~");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: editor.editor,
+      configurable: true,
+    });
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {
+        parse: async () => {
+          (editor.document as any).isClosed = true;
+          return {
+            getFormatString: () => "ISA~\nGS~\n",
+          };
+        },
+      },
+    });
+
+    const command = new PrettifyDocumentCommand();
+    await command.command();
+
+    assert.strictEqual(editor.getContent(), "ISA~GS~");
+  });
+
+  test("Should await editor.edit before completing", async () => {
+    const editor = createEditableEditor("ISA~GS~");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: editor.editor,
+      configurable: true,
+    });
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {
+        parse: async () => ({
+          getFormatString: () => "ISA~\nGS~\n",
+        }),
+      },
+    });
+
+    let resolveEdit!: () => void;
+    const editGate = new Promise<void>((resolve) => { resolveEdit = resolve; });
+    const originalEdit = editor.editor.edit.bind(editor.editor);
+    (editor.editor as any).edit = async (callback: (builder: vscode.TextEditorEdit) => void) => {
+      await editGate;
+      return originalEdit(callback);
+    };
+
+    const command = new PrettifyDocumentCommand();
+    const commandPromise = command.command();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.strictEqual(editor.getContent(), "ISA~GS~");
+
+    resolveEdit();
+    await commandPromise;
+    assert.strictEqual(editor.getContent(), "ISA~\nGS~\n");
+  });
 });
 
 function createEditableEditor(content: string) {
   let currentContent = content;
 
   const document = {
+    version: 1,
+    isClosed: false,
     getText: () => currentContent,
     positionAt: (offset: number) => {
       const safeOffset = Math.max(0, Math.min(offset, currentContent.length));
@@ -115,6 +223,7 @@ function createEditableEditor(content: string) {
 
   return {
     editor,
+    document,
     getContent: () => currentContent,
   };
 }

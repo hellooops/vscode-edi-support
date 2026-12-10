@@ -8,12 +8,14 @@ export class PrettifyDocumentCommand implements ICommandable {
   name: string = constants.commands.prettifyDocumentCommand.name;
 
   public async command(...args: any[]) {
-    if (!vscode.window.activeTextEditor) {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
       return;
     }
 
-    let document = vscode.window.activeTextEditor.document;
-    const vscodeEditorOptions = vscode.window.activeTextEditor.options;
+    const document = editor.document;
+    const initialVersion = document.version;
+    const vscodeEditorOptions = editor.options;
     const documentContent = document.getText();
 
     const { parser, ediType } = EdiUtils.getEdiParser(document);
@@ -24,17 +26,24 @@ export class PrettifyDocumentCommand implements ICommandable {
       return;
     }
 
-    vscode.window.activeTextEditor.edit((builder) => {
-      if (!vscode.window.activeTextEditor) {
-        return;
-      }
+    if (
+      vscode.window.activeTextEditor !== editor ||
+      editor.document !== document ||
+      document.isClosed ||
+      document.version !== initialVersion
+    ) {
+      return;
+    }
 
+    const formattedText = ediDocument.getFormatString();
+
+    await editor.edit((builder) => {
       builder.replace(
         new vscode.Range(
-          vscode.window.activeTextEditor.document.positionAt(0), 
-          vscode.window.activeTextEditor.document.positionAt(documentContent.length)
+          document.positionAt(0),
+          document.positionAt(documentContent.length)
         ),
-        ediDocument.getFormatString()
+        formattedText
       );
     });
   }

@@ -7,11 +7,13 @@ export class MinifyDocumentCommand implements ICommandable {
   name: string = constants.commands.minifyDocumentCommand.name;
 
   public async command(...args: any[]) {
-    if (!vscode.window.activeTextEditor) {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
       return;
     }
 
-    let document = vscode.window.activeTextEditor.document;
+    const document = editor.document;
+    const initialVersion = document.version;
     const documentContent = document.getText();
 
     const { parser, ediType } = EdiUtils.getEdiParser(document);
@@ -22,23 +24,82 @@ export class MinifyDocumentCommand implements ICommandable {
       return;
     }
 
-    let text = [
-      ...ediDocument.getSegments(true),
-      ediDocument.commentsAfterDocument.join("\n")
-    ].join("");
+    if (
+      vscode.window.activeTextEditor !== editor ||
+      editor.document !== document ||
+      document.isClosed ||
+      document.version !== initialVersion
+    ) {
+      return;
+    }
 
-    vscode.window.activeTextEditor.edit((builder) => {
-      if (!vscode.window.activeTextEditor) {
-        return;
+    const segmentSeparator = ediDocument.separators?.segmentSeparator;
+    let text = "";
+    let previousSegmentEndsWithLineComment = false;
+    for (const segment of ediDocument.getSegments(true)) {
+      const segmentText = segment.toString();
+      if (!segmentText) {
+        continue;
       }
 
+      if (text && previousSegmentEndsWithLineComment && !text.endsWith("\n")) {
+        text += "\n";
+      }
+      text += segmentText;
+      previousSegmentEndsWithLineComment = segmentEndsWithLineComment(segment, segmentText, segmentSeparator);
+    }
+
+    const commentsAfterDocument = ediDocument.commentsAfterDocument?.join("\n") ?? "";
+    if (commentsAfterDocument) {
+      if (text && previousSegmentEndsWithLineComment && !text.endsWith("\n")) {
+        text += "\n";
+      }
+      text += commentsAfterDocument;
+    }
+
+    await editor.edit((builder) => {
       builder.replace(
         new vscode.Range(
-          vscode.window.activeTextEditor.document.positionAt(0), 
-          vscode.window.activeTextEditor.document.positionAt(documentContent.length)
+          document.positionAt(0),
+          document.positionAt(documentContent.length)
         ),
         text
       );
     });
   }
+}
+
+function segmentEndsWithLineComment(segment: unknown, segmentText: string, segmentSeparator: string | undefined): boolean {
+  const trailingComments = (segment as { trailingComments?: unknown[] } | null)?.trailingComments;
+  if (Array.isArray(trailingComments) && trailingComments.length > 0) {
+    return true;
+  }
+
+  return textEndsWithLineComment(segmentText, segmentSeparator);
+}
+
+function textEndsWithLineComment(text: string, segmentSeparator: string | undefined): boolean {
+  if (!text || text.endsWith("\n") || text.endsWith("\r")) {
+    return false;
+  }
+
+  const lastLine = text.split(/\r\n|\n|\r/).pop() ?? "";
+  const commentSymbol = constants.ediDocument.lineCommentSymbol;
+  if (!lastLine.includes(commentSymbol)) {
+    return false;
+  }
+
+  if (segmentSeparator && segmentSeparator !== "\n" && segmentSeparator !== "\r\n" && segmentSeparator !== "\r") {
+    let commentIndex = lastLine.indexOf(commentSymbol);
+    while (commentIndex >= 0) {
+      const prefix = lastLine.slice(0, commentIndex);
+      if (prefix.trim() === "" || prefix.trimEnd().endsWith(segmentSeparator)) {
+        return true;
+      }
+      commentIndex = lastLine.indexOf(commentSymbol, commentIndex + commentSymbol.length);
+    }
+    return false;
+  }
+
+  return true;
 }
