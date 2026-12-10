@@ -17,6 +17,7 @@ suite("TreeEdiProvider Test Suite", () => {
   let originalIsX12: typeof EdiUtils.isX12;
   let originalIsEdifact: typeof EdiUtils.isEdifact;
   let originalIsVda: typeof EdiUtils.isVda;
+  let originalIsDocumentSupported: typeof EdiUtils.isDocumentSupported;
 
   setup(() => {
     provider = new TreeEdiProvider();
@@ -28,6 +29,7 @@ suite("TreeEdiProvider Test Suite", () => {
     originalIsX12 = EdiUtils.isX12;
     originalIsEdifact = EdiUtils.isEdifact;
     originalIsVda = EdiUtils.isVda;
+    originalIsDocumentSupported = EdiUtils.isDocumentSupported;
   });
 
   teardown(() => {
@@ -42,6 +44,7 @@ suite("TreeEdiProvider Test Suite", () => {
     (EdiUtils as any).isX12 = originalIsX12;
     (EdiUtils as any).isEdifact = originalIsEdifact;
     (EdiUtils as any).isVda = originalIsVda;
+    (EdiUtils as any).isDocumentSupported = originalIsDocumentSupported;
   });
 
   test("Should return document children for separators segment and interchange", async () => {
@@ -213,20 +216,182 @@ suite("TreeEdiProvider Test Suite", () => {
     );
   });
 
-  test("Should refresh only for supported documents", () => {
+  test("Should refresh only for supported active documents after debounce", async () => {
+    const debouncedProvider = new TreeEdiProvider(20);
     let refreshCount = 0;
-    provider.refresh = () => {
+    debouncedProvider.refresh = () => {
       refreshCount++;
     };
-    (EdiUtils as any).isX12 = (document: vscode.TextDocument) => document.languageId === EdiType.X12;
-    (EdiUtils as any).isEdifact = () => false;
-    (EdiUtils as any).isVda = () => false;
+    (EdiUtils as any).isDocumentSupported = (document: vscode.TextDocument) => document.languageId === EdiType.X12;
 
-    provider.onTextChange({ document: EdiMockFactory.createMockDocument("ISA*00*~", "x12") });
-    provider.onTextChange({ document: EdiMockFactory.createMockDocument("text", "plaintext") });
-    provider.onTextChange(undefined);
+    const x12Document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: { document: x12Document },
+      configurable: true,
+    });
+    debouncedProvider.onTextChange({ document: x12Document, contentChanges: [{}] });
+    assert.strictEqual(refreshCount, 0);
 
+    const plaintextDocument = EdiMockFactory.createMockDocument("text", "plaintext");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: { document: plaintextDocument },
+      configurable: true,
+    });
+    debouncedProvider.onTextChange({ document: plaintextDocument, contentChanges: [{}] });
+    debouncedProvider.onTextChange({ document: x12Document, contentChanges: [{}] });
+    debouncedProvider.onTextChange(undefined);
+
+    await delay(60);
     assert.strictEqual(refreshCount, 1);
+  });
+
+  test("Should not schedule or trigger refresh for empty contentChanges", async () => {
+    const debouncedProvider = new TreeEdiProvider(20);
+    let refreshCount = 0;
+    let isDocumentSupportedCalls = 0;
+    debouncedProvider.refresh = () => {
+      refreshCount++;
+    };
+    (EdiUtils as any).isDocumentSupported = () => {
+      isDocumentSupportedCalls++;
+      return true;
+    };
+
+    const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: { document },
+      configurable: true,
+    });
+
+    debouncedProvider.onTextChange({ document, contentChanges: [] });
+    debouncedProvider.onTextChange({ document });
+
+    await delay(60);
+    assert.strictEqual(refreshCount, 0);
+    assert.strictEqual(isDocumentSupportedCalls, 0);
+  });
+
+  test("Should not check support or refresh for text changes in non-active documents", async () => {
+    const debouncedProvider = new TreeEdiProvider(20);
+    let refreshCount = 0;
+    let isDocumentSupportedCalls = 0;
+    let getTextCalls = 0;
+    debouncedProvider.refresh = () => {
+      refreshCount++;
+    };
+    (EdiUtils as any).isDocumentSupported = () => {
+      isDocumentSupportedCalls++;
+      return true;
+    };
+
+    const activeDocument = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    const backgroundDocument = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    (backgroundDocument as any).getText = () => {
+      getTextCalls++;
+      return "ISA*00*~";
+    };
+
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: { document: activeDocument },
+      configurable: true,
+    });
+    debouncedProvider.onTextChange({ document: backgroundDocument, contentChanges: [{}] });
+
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: undefined,
+      configurable: true,
+    });
+    debouncedProvider.onTextChange({ document: backgroundDocument, contentChanges: [{}] });
+
+    await delay(60);
+    assert.strictEqual(refreshCount, 0);
+    assert.strictEqual(isDocumentSupportedCalls, 0);
+    assert.strictEqual(getTextCalls, 0);
+  });
+
+  test("Should debounce rapid edits to the active EDI document into a single refresh", async () => {
+    const debouncedProvider = new TreeEdiProvider(30);
+    let refreshCount = 0;
+    debouncedProvider.refresh = () => {
+      refreshCount++;
+    };
+    (EdiUtils as any).isDocumentSupported = () => true;
+
+    const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: { document },
+      configurable: true,
+    });
+
+    debouncedProvider.onTextChange({ document, contentChanges: [{}] });
+    debouncedProvider.onTextChange({ document, contentChanges: [{}] });
+    debouncedProvider.onTextChange({ document, contentChanges: [{}] });
+    assert.strictEqual(refreshCount, 0);
+
+    await delay(80);
+    assert.strictEqual(refreshCount, 1);
+  });
+
+  test("Should cancel pending debounce and refresh immediately on active editor change", async () => {
+    const debouncedProvider = new TreeEdiProvider(30);
+    let refreshCount = 0;
+    debouncedProvider.refresh = () => {
+      refreshCount++;
+    };
+    (EdiUtils as any).isDocumentSupported = () => true;
+
+    const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: { document },
+      configurable: true,
+    });
+
+    debouncedProvider.onTextChange({ document, contentChanges: [{}] });
+    assert.strictEqual(refreshCount, 0);
+
+    debouncedProvider.onActiveEditorChange({ document } as any);
+    assert.strictEqual(refreshCount, 1);
+
+    await delay(80);
+    assert.strictEqual(refreshCount, 1);
+
+    debouncedProvider.onTextChange({ document, contentChanges: [{}] });
+    debouncedProvider.onActiveEditorChange(undefined);
+    await delay(80);
+    assert.strictEqual(refreshCount, 1);
+  });
+
+  test("Should cancel pending debounce timer when registered disposables are disposed", async () => {
+    const debouncedProvider = new TreeEdiProvider(30);
+    let refreshCount = 0;
+    debouncedProvider.refresh = () => {
+      refreshCount++;
+    };
+    (EdiUtils as any).isDocumentSupported = () => true;
+
+    const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+    Object.defineProperty(vscode.window, "activeTextEditor", {
+      value: { document },
+      configurable: true,
+    });
+
+    let textDocumentHandler: ((e: any) => void) | undefined;
+    (vscode.window as any).onDidChangeActiveTextEditor = () => ({ dispose: () => undefined });
+    (vscode.workspace as any).onDidChangeTextDocument = (handler: (e: any) => void) => {
+      textDocumentHandler = handler;
+      return { dispose: () => undefined };
+    };
+    (vscode.window as any).createTreeView = () => ({ dispose: () => undefined });
+
+    const disposables = debouncedProvider.registerFunctions();
+    assert.ok(textDocumentHandler);
+    textDocumentHandler({ document, contentChanges: [{}] });
+    assert.strictEqual(refreshCount, 0);
+
+    disposables.forEach(disposable => disposable.dispose());
+
+    await delay(80);
+    assert.strictEqual(refreshCount, 0);
   });
 
   test("Should register tree view and listeners and return all disposables for disposal", () => {
@@ -267,7 +432,7 @@ suite("TreeEdiProvider Test Suite", () => {
 
     const result = provider.registerFunctions();
 
-    assert.strictEqual(result.length, 4);
+    assert.strictEqual(result.length, 5);
     assert.ok(result.includes(treeViewDisposable as unknown as vscode.Disposable));
     assert.ok(result.includes(emitter));
     assert.ok(result.includes(activeTextEditorDisposable));
@@ -284,6 +449,10 @@ suite("TreeEdiProvider Test Suite", () => {
     assert.strictEqual(textDocumentDisposed, true);
   });
 });
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 function createTreeDocument(): EdiDocument {
   const separators = new EdiDocumentSeparators();

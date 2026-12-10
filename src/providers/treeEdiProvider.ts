@@ -14,6 +14,10 @@ import {
 } from "../webviews/previewNodeKeys";
 
 export class TreeEdiProvider implements vscode.TreeDataProvider<TreeItemElement>, IProvidable, ICommandable {
+  private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(private readonly debounceMs: number = 150) {}
+
   name: string = constants.explorers.refreshEdiExplorer;
   private _onDidChangeTreeData: vscode.EventEmitter<any> = new vscode.EventEmitter<any>();
   readonly onDidChangeTreeData: vscode.Event<any> = this._onDidChangeTreeData.event;
@@ -357,19 +361,47 @@ export class TreeEdiProvider implements vscode.TreeDataProvider<TreeItemElement>
     };
   }
 
-  public onTextChange(e: any) {
-    if (!e?.document) {
-      return;
-    }
-
-    if (EdiUtils.isX12(e?.document) || EdiUtils.isEdifact(e?.document) || EdiUtils.isVda(e?.document)) {
-      this.refresh();
+  private cancelPendingRefresh(): void {
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = undefined;
     }
   }
 
+  public onTextChange(e: any) {
+    if (!e?.document || !e.contentChanges || e.contentChanges.length === 0) {
+      return;
+    }
+
+    if (!vscode.window.activeTextEditor || vscode.window.activeTextEditor.document !== e.document) {
+      return;
+    }
+
+    if (!EdiUtils.isDocumentSupported(e.document)) {
+      return;
+    }
+
+    this.cancelPendingRefresh();
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      this.refresh();
+    }, this.debounceMs);
+  }
+
+  public onActiveEditorChange(editor: vscode.TextEditor | undefined) {
+    this.cancelPendingRefresh();
+
+    if (!editor?.document || !EdiUtils.isDocumentSupported(editor.document)) {
+      return;
+    }
+
+    this.refresh();
+  }
+
   public registerFunctions(): vscode.Disposable[] {
-    const activeTextEditorDisposable = vscode.window.onDidChangeActiveTextEditor(e => this.onTextChange(e));
+    const activeTextEditorDisposable = vscode.window.onDidChangeActiveTextEditor(e => this.onActiveEditorChange(e));
     const textDocumentDisposable = vscode.workspace.onDidChangeTextDocument(e => this.onTextChange(e));
+    const cleanupDisposable = new vscode.Disposable(() => this.cancelPendingRefresh());
 
     return [
       vscode.window.createTreeView(constants.explorers.treeExplorerId, {
@@ -379,6 +411,7 @@ export class TreeEdiProvider implements vscode.TreeDataProvider<TreeItemElement>
       this._onDidChangeTreeData,
       activeTextEditorDisposable,
       textDocumentDisposable,
+      cleanupDisposable,
     ];
   }
 }
