@@ -7,6 +7,9 @@ import * as constants from "../constants";
 export abstract class InlayHintsEdiProvider implements vscode.InlayHintsProvider, IProvidable {
   onDidChangeInlayHints?: vscode.Event<void> | undefined;
   async provideInlayHints(document: vscode.TextDocument, range: vscode.Range, token: vscode.CancellationToken): Promise<vscode.InlayHint[] | null | undefined> {
+    if (token?.isCancellationRequested) {
+      return [];
+    }
     const segmentNamesInlayHintsEnabled = vscode.workspace.getConfiguration(constants.configuration.ediSupport).get(constants.configuration.inlayHints.segmentNames) ?? false;
     const qualifierCodesInlayHintsEnabled = vscode.workspace.getConfiguration(constants.configuration.ediSupport).get(constants.configuration.inlayHints.qualifierCodes) ?? false;
     
@@ -19,13 +22,26 @@ export abstract class InlayHintsEdiProvider implements vscode.InlayHintsProvider
     }
 
     const ediDocument = await EdiUtils.getParsedEdiDocument(document);
+    if (token?.isCancellationRequested) {
+      return [];
+    }
     if (!ediDocument) {
       return [];
     }
     const segments = ediDocument.getSegments(true);
+    const rangeStart = range ? document.offsetAt(range.start) : undefined;
+    const rangeEnd = range ? document.offsetAt(range.end) : undefined;
 
     let inlayHints: vscode.InlayHint[] = [];
     for (let segment of segments) {
+      if (token?.isCancellationRequested) {
+        return [];
+      }
+      if (rangeStart !== undefined && rangeEnd !== undefined) {
+        if (!this.isSegmentInRange(segment, rangeStart, rangeEnd)) {
+          continue;
+        }
+      }
       if (segmentNamesInlayHintsEnabled) {
         const segmentInlayHint = this.getSegmentNameInlayHint(segment, document);
         if (segmentInlayHint) {
@@ -41,6 +57,14 @@ export abstract class InlayHintsEdiProvider implements vscode.InlayHintsProvider
     inlayHints = inlayHints.filter(hint => hint.label && hint.label.length > 0);
 
     return inlayHints;
+  }
+
+  protected isSegmentInRange(segment: EdiSegment, rangeStart: number, rangeEnd: number): boolean {
+    const segmentEnd = segment.endIndex + (segment.endingDelimiter?.length ?? 0);
+    if (rangeStart === rangeEnd) {
+      return rangeStart >= segment.startIndex && rangeStart < segmentEnd;
+    }
+    return segmentEnd > rangeStart && segment.startIndex < rangeEnd;
   }
 
   private getSegmentNameInlayHint(segment: EdiSegment, document: vscode.TextDocument): vscode.InlayHint | undefined {

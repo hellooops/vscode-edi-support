@@ -20,18 +20,21 @@ suite("InlayHintsEdiProvider Test Suite", () => {
   let provider: TestInlayHintsEdiProvider;
   let originalGetConfiguration: any;
   let originalGetEdiParser: typeof EdiUtils.getEdiParser;
+  let originalGetParsedEdiDocument: typeof EdiUtils.getParsedEdiDocument;
   let originalRegisterInlayHintsProvider: typeof vscode.languages.registerInlayHintsProvider;
 
   setup(() => {
     provider = new TestInlayHintsEdiProvider();
     originalGetConfiguration = vscode.workspace.getConfiguration;
     originalGetEdiParser = EdiUtils.getEdiParser;
+    originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
     originalRegisterInlayHintsProvider = vscode.languages.registerInlayHintsProvider;
   });
 
   teardown(() => {
     vscode.workspace.getConfiguration = originalGetConfiguration;
     (EdiUtils as any).getEdiParser = originalGetEdiParser;
+    (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
     vscode.languages.registerInlayHintsProvider = originalRegisterInlayHintsProvider;
   });
 
@@ -196,6 +199,187 @@ IEA*1*000007080~`;
       // PO1Loop1/PID02
       assert.ok(result?.some(h => h.label === "Product"));
     });
+
+    test("Should return only inlay hints for segments overlapping the given range", async () => {
+      const mockConfig = EdiMockFactory.createMockConfiguration({
+        [constants.configuration.inlayHints.segmentNames]: true,
+        [constants.configuration.inlayHints.qualifierCodes]: false,
+      });
+      vscode.workspace.getConfiguration = () => mockConfig;
+
+      const documentContent = `ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *241111*0300*U*00401*000000001*0*T*:~
+GS*PO*  *  *20241111*0300*1*T*004010~
+ST*850*0001~
+BEG*00*DS*PO1**20150708~
+SE*3*0001~
+GE*1*1~
+IEA*1*000000001~`;
+
+      const document = EdiMockFactory.createMockDocument(documentContent);
+      // Lines 2-3 (0-based): ST and BEG segments only.
+      const range = new vscode.Range(2, 0, 3, documentContent.split("\n")[3].length);
+      const token = EdiMockFactory.createMockCancellationToken();
+
+      const result = await provider.provideInlayHints(document, range, token);
+
+      assert.strictEqual(result?.length, 2);
+      assert.deepStrictEqual(result?.map(h => h.position.line), [2, 3]);
+      assert.ok(!result?.some(h => h.label === "Interchange Control Header"));
+    });
+
+    test("Should return empty array when cancellation is requested", async () => {
+      const mockConfig = EdiMockFactory.createMockConfiguration({
+        [constants.configuration.inlayHints.segmentNames]: true,
+        [constants.configuration.inlayHints.qualifierCodes]: true,
+      });
+      vscode.workspace.getConfiguration = () => mockConfig;
+
+      const documentContent = `ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *241111*0300*U*00401*000000001*0*T*:~
+GS*PO*  *  *20241111*0300*1*T*004010~
+ST*850*0001~
+BEG*00*DS*PO1**20150708~
+SE*3*0001~
+GE*1*1~
+IEA*1*000000001~`;
+
+      const document = EdiMockFactory.createMockDocument(documentContent);
+      const range = EdiMockFactory.createMockRange(documentContent);
+      const token = EdiMockFactory.createMockCancellationToken();
+      (token as unknown as { isCancellationRequested: boolean }).isCancellationRequested = true;
+
+      const result = await provider.provideInlayHints(document, range, token);
+
+      assert.deepStrictEqual(result, []);
+    });
+
+    test("Should not leak adjacent segments in a minified document with zero gap", async () => {
+      const mockConfig = EdiMockFactory.createMockConfiguration({
+        [constants.configuration.inlayHints.segmentNames]: true,
+        [constants.configuration.inlayHints.qualifierCodes]: false,
+      });
+      vscode.workspace.getConfiguration = () => mockConfig;
+
+      const documentContent = `ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *241111*0300*U*00401*000000001*0*T*:~GS*PO*  *  *20241111*0300*1*T*004010~ST*850*0001~BEG*00*DS*PO1**20150708~SE*3*0001~GE*1*1~IEA*1*000000001~`;
+
+      const document = EdiMockFactory.createMockDocument(documentContent);
+      const stStart = documentContent.indexOf("ST*");
+      const stEnd = documentContent.indexOf("~", stStart) + 1;
+      // Zero gap: GS segment ends exactly at stStart and BEG starts exactly at stEnd.
+      const range = new vscode.Range(0, stStart, 0, stEnd);
+      const token = EdiMockFactory.createMockCancellationToken();
+
+      const result = await provider.provideInlayHints(document, range, token);
+
+      assert.strictEqual(result?.length, 1);
+      assert.strictEqual(result?.[0].position.character, stStart + 2);
+      assert.ok(!result?.some(h => h.label === "Interchange Control Header"));
+    });
+
+    test("Should include segments partially overlapping the given range", async () => {
+      const mockConfig = EdiMockFactory.createMockConfiguration({
+        [constants.configuration.inlayHints.segmentNames]: true,
+        [constants.configuration.inlayHints.qualifierCodes]: false,
+      });
+      vscode.workspace.getConfiguration = () => mockConfig;
+
+      const documentContent = `ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *241111*0300*U*00401*000000001*0*T*:~
+GS*PO*  *  *20241111*0300*1*T*004010~
+ST*850*0001~
+BEG*00*DS*PO1**20150708~
+SE*3*0001~
+GE*1*1~
+IEA*1*000000001~`;
+
+      const document = EdiMockFactory.createMockDocument(documentContent);
+      // Starts mid-ST segment and ends mid-BEG segment.
+      const range = new vscode.Range(2, 5, 3, 5);
+      const token = EdiMockFactory.createMockCancellationToken();
+
+      const result = await provider.provideInlayHints(document, range, token);
+
+      assert.strictEqual(result?.length, 2);
+      assert.deepStrictEqual(result?.map(h => h.position.line), [2, 3]);
+    });
+
+    test("Should return only the segment containing an empty cursor range", async () => {
+      const mockConfig = EdiMockFactory.createMockConfiguration({
+        [constants.configuration.inlayHints.segmentNames]: true,
+        [constants.configuration.inlayHints.qualifierCodes]: false,
+      });
+      vscode.workspace.getConfiguration = () => mockConfig;
+
+      const documentContent = `ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *241111*0300*U*00401*000000001*0*T*:~
+GS*PO*  *  *20241111*0300*1*T*004010~
+ST*850*0001~
+BEG*00*DS*PO1**20150708~
+SE*3*0001~
+GE*1*1~
+IEA*1*000000001~`;
+
+      const document = EdiMockFactory.createMockDocument(documentContent);
+      const cursor = new vscode.Position(2, 5);
+      const range = new vscode.Range(cursor, cursor);
+      const token = EdiMockFactory.createMockCancellationToken();
+
+      const result = await provider.provideInlayHints(document, range, token);
+
+      assert.strictEqual(result?.length, 1);
+      assert.deepStrictEqual(result?.map(h => h.position.line), [2]);
+    });
+
+    test("Should not parse the document when cancellation is requested before parsing", async () => {
+      const mockConfig = EdiMockFactory.createMockConfiguration({
+        [constants.configuration.inlayHints.segmentNames]: true,
+        [constants.configuration.inlayHints.qualifierCodes]: true,
+      });
+      vscode.workspace.getConfiguration = () => mockConfig;
+
+      let getEdiParserCallCount = 0;
+      let getParsedEdiDocumentCallCount = 0;
+      (EdiUtils as any).getEdiParser = () => {
+        getEdiParserCallCount++;
+        return { parser: {} };
+      };
+      (EdiUtils as any).getParsedEdiDocument = async () => {
+        getParsedEdiDocumentCallCount++;
+        return { getSegments: () => [] };
+      };
+
+      const document = EdiMockFactory.createMockDocument("ISA*00~", "x12");
+      const token = EdiMockFactory.createMockCancellationToken();
+      (token as unknown as { isCancellationRequested: boolean }).isCancellationRequested = true;
+
+      const result = await provider.provideInlayHints(document, new vscode.Range(0, 0, 0, 7), token);
+
+      assert.deepStrictEqual(result, []);
+      assert.strictEqual(getEdiParserCallCount, 0);
+      assert.strictEqual(getParsedEdiDocumentCallCount, 0);
+    });
+
+    test("Should return empty array when cancellation is requested while parsing", async () => {
+      const mockConfig = EdiMockFactory.createMockConfiguration({
+        [constants.configuration.inlayHints.segmentNames]: true,
+        [constants.configuration.inlayHints.qualifierCodes]: true,
+      });
+      vscode.workspace.getConfiguration = () => mockConfig;
+
+      const token = EdiMockFactory.createMockCancellationToken();
+      const mutableToken = token as unknown as { isCancellationRequested: boolean };
+      let getParsedEdiDocumentCallCount = 0;
+      (EdiUtils as any).getEdiParser = () => ({ parser: {} });
+      (EdiUtils as any).getParsedEdiDocument = async () => {
+        getParsedEdiDocumentCallCount++;
+        mutableToken.isCancellationRequested = true;
+        return { getSegments: () => [] };
+      };
+
+      const document = EdiMockFactory.createMockDocument("ISA*00~", "x12");
+
+      const result = await provider.provideInlayHints(document, new vscode.Range(0, 0, 0, 7), token);
+
+      assert.deepStrictEqual(result, []);
+      assert.strictEqual(getParsedEdiDocumentCallCount, 1);
+    });
   });
 
   suite("getLanguageId", () => {
@@ -216,18 +400,21 @@ suite("InlayHintsEdiVdaProvider Test Suite", () => {
   let provider: InlayHintsEdiVdaProvider;
   let originalGetConfiguration: typeof vscode.workspace.getConfiguration;
   let originalGetEdiParser: typeof EdiUtils.getEdiParser;
+  let originalGetParsedEdiDocument: typeof EdiUtils.getParsedEdiDocument;
   let originalGetElementStartPosition: typeof EdiUtils.getElementStartPosition;
 
   setup(() => {
     provider = new InlayHintsEdiVdaProvider();
     originalGetConfiguration = vscode.workspace.getConfiguration;
     originalGetEdiParser = EdiUtils.getEdiParser;
+    originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
     originalGetElementStartPosition = EdiUtils.getElementStartPosition;
   });
 
   teardown(() => {
     vscode.workspace.getConfiguration = originalGetConfiguration;
     (EdiUtils as any).getEdiParser = originalGetEdiParser;
+    (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
     (EdiUtils as any).getElementStartPosition = originalGetElementStartPosition;
   });
 
@@ -267,6 +454,9 @@ suite("InlayHintsEdiVdaProvider Test Suite", () => {
 
     const document = EdiMockFactory.createMockDocument("5110200000000000000000000", "vda");
     const segment = {
+      startIndex: 0,
+      endIndex: 10,
+      endingDelimiter: "",
       elements: [
         { designatorIndex: "01" },
         { designatorIndex: "02" },
@@ -292,6 +482,109 @@ suite("InlayHintsEdiVdaProvider Test Suite", () => {
     assert.strictEqual(result?.[0].label, "01");
     assert.strictEqual(result?.[1].label, "02");
     assert.strictEqual(result?.[0].paddingLeft, true);
+  });
+
+  test("Should return only element index hints for segments overlapping the given range", async () => {
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableElementIndexAnnotation]: true,
+    });
+
+    const document = EdiMockFactory.createMockDocument("5110200000000000000000000extra", "vda");
+    // Adjacent segments with zero gap: each endIndex (exclusive with empty delimiter) is the next segment's startIndex.
+    const segments = [
+      { startIndex: 0, endIndex: 10, endingDelimiter: "", elements: [{ designatorIndex: "01" }] },
+      { startIndex: 10, endIndex: 20, endingDelimiter: "", elements: [{ designatorIndex: "02" }] },
+      { startIndex: 20, endIndex: 30, endingDelimiter: "", elements: [{ designatorIndex: "03" }] },
+    ];
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {
+        parse: async () => ({
+          getSegments: () => segments,
+        }),
+      },
+    });
+    (EdiUtils as any).getElementStartPosition = (_document: vscode.TextDocument, segment: { startIndex: number }) =>
+      new vscode.Position(0, segment.startIndex);
+
+    const result = await provider.provideInlayHints(
+      document,
+      new vscode.Range(0, 10, 0, 20),
+      EdiMockFactory.createMockCancellationToken(),
+    );
+
+    assert.strictEqual(result?.length, 1);
+    assert.strictEqual(result?.[0].label, "02");
+  });
+
+  test("Should return empty array when cancellation is requested", async () => {
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableElementIndexAnnotation]: true,
+    });
+    const token = EdiMockFactory.createMockCancellationToken();
+    (token as unknown as { isCancellationRequested: boolean }).isCancellationRequested = true;
+
+    const result = await provider.provideInlayHints(
+      EdiMockFactory.createMockDocument("5110200000000000000000000", "vda"),
+      new vscode.Range(0, 0, 0, 25),
+      token,
+    );
+
+    assert.deepStrictEqual(result, []);
+  });
+
+  test("Should not parse the document when cancellation is requested before parsing", async () => {
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableElementIndexAnnotation]: true,
+    });
+
+    let getEdiParserCallCount = 0;
+    let getParsedEdiDocumentCallCount = 0;
+    (EdiUtils as any).getEdiParser = () => {
+      getEdiParserCallCount++;
+      return { parser: {} };
+    };
+    (EdiUtils as any).getParsedEdiDocument = async () => {
+      getParsedEdiDocumentCallCount++;
+      return { getSegments: () => [] };
+    };
+
+    const token = EdiMockFactory.createMockCancellationToken();
+    (token as unknown as { isCancellationRequested: boolean }).isCancellationRequested = true;
+
+    const result = await provider.provideInlayHints(
+      EdiMockFactory.createMockDocument("5110200000000000000000000", "vda"),
+      new vscode.Range(0, 0, 0, 25),
+      token,
+    );
+
+    assert.deepStrictEqual(result, []);
+    assert.strictEqual(getEdiParserCallCount, 0);
+    assert.strictEqual(getParsedEdiDocumentCallCount, 0);
+  });
+
+  test("Should return empty array when cancellation is requested while parsing", async () => {
+    vscode.workspace.getConfiguration = () => EdiMockFactory.createMockConfiguration({
+      [constants.configuration.enableElementIndexAnnotation]: true,
+    });
+
+    const token = EdiMockFactory.createMockCancellationToken();
+    const mutableToken = token as unknown as { isCancellationRequested: boolean };
+    let getParsedEdiDocumentCallCount = 0;
+    (EdiUtils as any).getEdiParser = () => ({ parser: {} });
+    (EdiUtils as any).getParsedEdiDocument = async () => {
+      getParsedEdiDocumentCallCount++;
+      mutableToken.isCancellationRequested = true;
+      return { getSegments: () => [] };
+    };
+
+    const result = await provider.provideInlayHints(
+      EdiMockFactory.createMockDocument("5110200000000000000000000", "vda"),
+      new vscode.Range(0, 0, 0, 25),
+      token,
+    );
+
+    assert.deepStrictEqual(result, []);
+    assert.strictEqual(getParsedEdiDocumentCallCount, 1);
   });
 });
 
