@@ -6,6 +6,19 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## Unreleased
 
+## [3.1.1] - 2026-12-11
+
+### Added
+- Add a nonce-based Content-Security-Policy to the preview webview HTML.
+
+### Changed
+- Optimize parsing, schema lookup, decorations, diagnostics, inlay hints, tree refreshes, and preview updates with LRU caching, O(N) scanning, O(1) qualifier indexing, viewport filtering, and debouncing.
+- Remove legacy `src/parser` duplicates so tests import `edi-parser` directly, and upgrade preview/test dependencies (`vite` 8, `eslint` 10, `mocha`).
+
+### Fixed
+- Fix parser edge cases for consecutive escape characters, malformed `UNH` segments, leading component separators, orphan/duplicate trailers, multiline comment regexes, and `EdiReleaseSchema.qualifierMap` synchronization.
+- Fix provider disposal, async race guards, `minify` trailing comment newlines, segment completion schema retention, and preview active highlight/tree node synchronization.
+
 ## [3.1.0] - 2026-10-30
 
 ### Added
