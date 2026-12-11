@@ -42,6 +42,7 @@ export default class WebviewProvider {
   private pendingDocumentMessage?: VcmDocument;
   private pendingActiveMessage?: VcmActiveContext;
   private lastPostedSelection?: { segmentNodeKey: string | undefined; elementNodeKey: string | undefined };
+  private lastSelectionOffset?: number;
   private panelDisposed: boolean = false;
 
   constructor(fileName: string, extensionContext: vscode.ExtensionContext) {
@@ -55,6 +56,7 @@ export default class WebviewProvider {
     this.pendingDocumentMessage = undefined;
     this.pendingActiveMessage = undefined;
     this.lastPostedSelection = undefined;
+    this.lastSelectionOffset = undefined;
     const panel = vscode.window.createWebviewPanel(
       constants.webviews.previewViewType,
       `Preview ${this.fileName}`,
@@ -120,6 +122,7 @@ export default class WebviewProvider {
       this.pendingDocumentMessage = undefined;
       this.pendingActiveMessage = undefined;
       this.lastPostedSelection = undefined;
+      this.lastSelectionOffset = undefined;
       messageDisposable.dispose();
       this.disposeCallback && this.disposeCallback();
     });
@@ -156,10 +159,37 @@ export default class WebviewProvider {
       data: this.previewDocument
     };
     await this.postMessageWhenReady(vcm);
+    const selectionOffset = this.lastSelectionOffset !== undefined
+      ? this.lastSelectionOffset
+      : this.getSelectionOffsetFromActiveEditor(document);
+    if (selectionOffset !== undefined) {
+      await this.onSelectionChange(selectionOffset);
+    }
+  }
+
+  private getSelectionOffsetFromActiveEditor(document: vscode.TextDocument): number | undefined {
+    try {
+      const activeEditor = vscode.window.activeTextEditor;
+      if (!activeEditor || activeEditor.document !== document) {
+        return undefined;
+      }
+      const start = activeEditor.selection?.start;
+      if (!start || typeof activeEditor.document.offsetAt !== "function") {
+        return undefined;
+      }
+      const offset = activeEditor.document.offsetAt(start);
+      return typeof offset === "number" ? offset : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async onSelectionChange(startOffset: number) {
-    if (!this.ediDocument || this.panelDisposed) {
+    if (this.panelDisposed) {
+      return;
+    }
+    this.lastSelectionOffset = startOffset;
+    if (!this.ediDocument) {
       return;
     }
     const { element, segment } = EdiUtils.getSegmentOrElementByPosition(startOffset, this.ediDocument.getSegments());

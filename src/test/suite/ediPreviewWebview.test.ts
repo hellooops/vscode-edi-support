@@ -871,6 +871,8 @@ suite("EDI Preview Webview Test Suite", () => {
       assert.strictEqual(positionLookupCount, 0);
       assert.strictEqual(postedMessages.length, 0);
       assert.strictEqual(provider.ediDocument, undefined);
+      // the offset is still recorded so update() can post active once loaded
+      assert.strictEqual((provider as any).lastSelectionOffset, 0);
     } finally {
       (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
     }
@@ -940,14 +942,12 @@ suite("EDI Preview Webview Test Suite", () => {
       await provider.onSelectionChange(11);
       assert.strictEqual(postedMessages.length, 2);
 
-      // a new fileChange document resets deduplication
+      // a new fileChange document resets deduplication and automatically
+      // reposts active for the last recorded selection offset (11)
       const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
       await provider.update(document);
-      assert.strictEqual(postedMessages.length, 3);
-      assert.strictEqual(postedMessages[2].name, "fileChange");
-
-      await provider.onSelectionChange(11);
       assert.strictEqual(postedMessages.length, 4);
+      assert.strictEqual(postedMessages[2].name, "fileChange");
       assert.deepStrictEqual(postedMessages[3], {
         name: "active",
         data: {
@@ -955,6 +955,10 @@ suite("EDI Preview Webview Test Suite", () => {
           elementNodeKey: "element:ISA02:4:6",
         },
       });
+
+      // the automatic repost already refreshed deduplication state
+      await provider.onSelectionChange(11);
+      assert.strictEqual(postedMessages.length, 4);
       await provider.onSelectionChange(12);
       assert.strictEqual(postedMessages.length, 4);
     } finally {
@@ -1200,7 +1204,7 @@ suite("EDI Preview Webview Test Suite", () => {
     }
   });
 
-  test("WebviewProvider should not flush a pre-fileChange selection after fileChange and should not flush pending messages after dispose", async () => {
+  test("WebviewProvider should replace a stale pending selection with a fresh active after fileChange, flush fileChange before active and not flush pending messages after dispose", async () => {
     const originalGetSegmentOrElementByPosition = EdiUtils.getSegmentOrElementByPosition;
     const originalGetEdiParser = EdiUtils.getEdiParser;
     const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
@@ -1220,10 +1224,16 @@ suite("EDI Preview Webview Test Suite", () => {
 
     const ediDocument = createPreviewTestDocument();
     const segment = ediDocument.interchanges[0].startSegment!;
+    const { EdiElement, ElementType } = require("edi-parser") as typeof import("edi-parser");
+    const secondElement = new EdiElement(segment, ElementType.dataElement, 4, 6, "*", "ISA", segment.startIndex, "02");
+    segment.elements = [...segment.elements, secondElement];
     provider.ediDocument = ediDocument;
 
     try {
-      (EdiUtils as any).getSegmentOrElementByPosition = () => ({ segment, element: segment.elements[0] });
+      (EdiUtils as any).getSegmentOrElementByPosition = (offset: number) =>
+        offset >= 10
+          ? { segment, element: secondElement }
+          : { segment, element: segment.elements[0] };
       (EdiUtils as any).getEdiParser = () => ({
         parser: {},
         ediType: EdiType.X12,
@@ -1235,28 +1245,297 @@ suite("EDI Preview Webview Test Suite", () => {
       assert.strictEqual(postedMessages.length, 0);
       assert.strictEqual((provider as any).pendingActiveMessage?.name, "active");
 
-      // posting a new fileChange clears the stale pending selection
+      // posting a new fileChange clears the stale pending selection and
+      // queues a fresh active recomputed from the recorded offset (0)
       await provider.update(EdiMockFactory.createMockDocument("ISA*00*~", "x12"));
       assert.strictEqual(postedMessages.length, 0);
-      assert.strictEqual((provider as any).pendingActiveMessage, undefined);
       assert.strictEqual((provider as any).pendingDocumentMessage?.name, "fileChange");
+      assert.deepStrictEqual((provider as any).pendingActiveMessage, {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
 
       (provider as any).webviewReady = true;
       await (provider as any).flushPendingMessages();
-      assert.strictEqual(postedMessages.length, 1);
+      assert.strictEqual(postedMessages.length, 2);
       assert.strictEqual(postedMessages[0].name, "fileChange");
+      assert.deepStrictEqual(postedMessages[1], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
+      assert.strictEqual((provider as any).pendingDocumentMessage, undefined);
+      assert.strictEqual((provider as any).pendingActiveMessage, undefined);
 
       // a disposed panel must not flush queued messages even when marked ready
       (provider as any).webviewReady = false;
-      await provider.onSelectionChange(0);
+      await provider.onSelectionChange(10);
       assert.strictEqual((provider as any).pendingActiveMessage?.name, "active");
-      assert.strictEqual(postedMessages.length, 1);
+      assert.strictEqual(postedMessages.length, 2);
       (provider as any).webviewReady = true;
       (provider as any).panelDisposed = true;
       await (provider as any).flushPendingMessages();
-      assert.strictEqual(postedMessages.length, 1);
+      assert.strictEqual(postedMessages.length, 2);
     } finally {
       (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+    }
+  });
+
+  test("WebviewProvider should repost active with shifted node keys after update when selection fired before the debounced update", async () => {
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+
+    // before the edit the ISA segment spans 0..8; inserting two characters
+    // before it shifts it to 2..10 (and its first element to absolute 3..5)
+    const oldDocument = createPreviewTestDocument();
+    const shiftedDocument = createPreviewTestDocument(2);
+    provider.ediDocument = oldDocument;
+
+    try {
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: {},
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = async () => shiftedDocument;
+
+      // the selection event fires immediately after the edit, against the
+      // old document still held by the provider (debounce has not run yet):
+      // cursor at offset 3 (was 1 before the two inserted characters)
+      await provider.onSelectionChange(3);
+      assert.strictEqual((provider as any).lastSelectionOffset, 3);
+      assert.strictEqual(postedMessages.length, 1);
+      assert.deepStrictEqual(postedMessages[0], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
+
+      // the debounced update parses the edited document and posts fileChange;
+      // without any further cursor move it must recompute and repost active
+      // against the newly parsed document at the recorded offset
+      await provider.update(EdiMockFactory.createMockDocument("  ISA*00*~", "x12"));
+      assert.strictEqual(postedMessages.length, 3);
+      assert.strictEqual(postedMessages[1].name, "fileChange");
+      assert.deepStrictEqual(postedMessages[2], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:2:10",
+          elementNodeKey: "element:ISA01:3:5",
+        },
+      });
+
+      // moving within the same shifted element is still deduplicated
+      await provider.onSelectionChange(4);
+      assert.strictEqual(postedMessages.length, 3);
+    } finally {
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+    }
+  });
+
+  test("WebviewProvider should post active after update when selection arrived before the first ediDocument loaded", async () => {
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+    assert.strictEqual(provider.ediDocument, undefined);
+
+    const ediDocument = createPreviewTestDocument();
+
+    try {
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: {},
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = async () => ediDocument;
+
+      // selection arrives before any document has been parsed: it cannot be
+      // resolved yet, but the offset must be recorded instead of dropped
+      await provider.onSelectionChange(2);
+      assert.strictEqual((provider as any).lastSelectionOffset, 2);
+      assert.strictEqual(postedMessages.length, 0);
+
+      await provider.update(EdiMockFactory.createMockDocument("ISA*00*~", "x12"));
+      assert.strictEqual(postedMessages.length, 2);
+      assert.strictEqual(postedMessages[0].name, "fileChange");
+      assert.deepStrictEqual(postedMessages[1], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
+    } finally {
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+    }
+  });
+
+  test("WebviewProvider should flush pending fileChange before pending active when the webview becomes ready after update", async () => {
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const postedMessages: any[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = false;
+
+    const ediDocument = createPreviewTestDocument();
+
+    try {
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: {},
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = async () => ediDocument;
+
+      await provider.onSelectionChange(2);
+      await provider.update(EdiMockFactory.createMockDocument("ISA*00*~", "x12"));
+
+      // neither message is posted while the webview is not ready, but both
+      // are buffered for the eventual flush
+      assert.strictEqual(postedMessages.length, 0);
+      assert.strictEqual((provider as any).pendingDocumentMessage?.name, "fileChange");
+      assert.deepStrictEqual((provider as any).pendingActiveMessage, {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
+
+      (provider as any).webviewReady = true;
+      await (provider as any).flushPendingMessages();
+      assert.strictEqual(postedMessages.length, 2);
+      assert.strictEqual(postedMessages[0].name, "fileChange");
+      assert.deepStrictEqual(postedMessages[1], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:0:8",
+          elementNodeKey: "element:ISA01:1:3",
+        },
+      });
+      assert.strictEqual((provider as any).pendingDocumentMessage, undefined);
+      assert.strictEqual((provider as any).pendingActiveMessage, undefined);
+    } finally {
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+    }
+  });
+
+  test("WebviewProvider dispose should clear the recorded selection offset and post nothing afterwards", async () => {
+    const originalCreateWebviewPanel = vscode.window.createWebviewPanel;
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const postedMessages: unknown[] = [];
+    const panelDisposeListeners: Array<() => unknown> = [];
+    let webviewMessageListener: ((message: any) => unknown) | undefined;
+    let messageDisposableDisposed = false;
+
+    vscode.window.createWebviewPanel = (() => ({
+      webview: {
+        html: "",
+        asWebviewUri: (uri: vscode.Uri) => uri,
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+        onDidReceiveMessage: (listener: (message: any) => unknown) => {
+          webviewMessageListener = listener;
+          return new vscode.Disposable(() => {
+            messageDisposableDisposed = true;
+          });
+        },
+      },
+      onDidDispose: (listener: () => unknown) => {
+        panelDisposeListeners.push(listener);
+        return new vscode.Disposable(() => {});
+      },
+    })) as unknown as typeof vscode.window.createWebviewPanel;
+
+    const ediDocument = createPreviewTestDocument();
+    (EdiUtils as any).getEdiParser = () => ({
+      parser: {},
+      ediType: EdiType.X12,
+    });
+    (EdiUtils as any).getParsedEdiDocument = async () => ediDocument;
+
+    const provider = new WebviewProvider("test.x12", {
+      extensionPath: "D:\\Dev\\vscode-edi-support",
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    const document = EdiMockFactory.createMockDocument("ISA*00*~", "x12");
+
+    try {
+      provider.create(document);
+      await waitForCondition(() => (provider as any).pendingDocumentMessage !== undefined);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.strictEqual(panelDisposeListeners.length, 1);
+      assert.strictEqual(postedMessages.length, 0);
+
+      await provider.onSelectionChange(2);
+      assert.strictEqual((provider as any).lastSelectionOffset, 2);
+      assert.strictEqual((provider as any).pendingActiveMessage?.name, "active");
+
+      panelDisposeListeners.forEach(listener => listener());
+      assert.strictEqual(messageDisposableDisposed, true);
+      assert.strictEqual((provider as any).panelDisposed, true);
+      assert.strictEqual((provider as any).webviewReady, false);
+      assert.strictEqual((provider as any).lastSelectionOffset, undefined);
+      assert.strictEqual((provider as any).pendingDocumentMessage, undefined);
+      assert.strictEqual((provider as any).pendingActiveMessage, undefined);
+      assert.strictEqual((provider as any).lastPostedSelection, undefined);
+
+      // a disposed panel records nothing and posts nothing, even via update
+      // or a late ready message
+      await provider.onSelectionChange(2);
+      assert.strictEqual((provider as any).lastSelectionOffset, undefined);
+      assert.deepStrictEqual(await provider.update(document), []);
+      await webviewMessageListener!({ name: "ready" });
+      assert.strictEqual(postedMessages.length, 0);
+    } finally {
+      vscode.window.createWebviewPanel = originalCreateWebviewPanel;
       (EdiUtils as any).getEdiParser = originalGetEdiParser;
       (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
     }
@@ -1273,7 +1552,7 @@ async function waitForCondition(condition: () => boolean, timeoutMs: number = 50
   }
 }
 
-function createPreviewTestDocument() {
+function createPreviewTestDocument(startOffset: number = 0) {
   const {
     EdiDocument,
     EdiDocumentSeparators,
@@ -1284,7 +1563,7 @@ function createPreviewTestDocument() {
   } = require("edi-parser") as typeof import("edi-parser");
   const document = new EdiDocument(new EdiDocumentSeparators(), EdiType.X12, {});
   const interchange = new EdiInterchange({ id: "0001" }, document);
-  const segment = new EdiSegment("ISA", 0, 8, 9, "~");
+  const segment = new EdiSegment("ISA", startOffset, startOffset + 8, 9, "~");
   const element = new EdiElement(segment, ElementType.dataElement, 1, 3, "*", "ISA", segment.startIndex, "01");
   segment.elements = [element];
   interchange.startSegment = segment;
