@@ -637,4 +637,75 @@ suite("edi-parser schemas", () => {
     assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
   });
 
+  test("should stay consistent when a retained assigned array is spliced after assignment", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    const alpha = new EdiQualifier("A", "Alpha assigned");
+    const assigned = [alpha];
+
+    releaseSchema.qualifiers["Q"] = assigned;
+    assert.strictEqual(releaseSchema.getQualifier("Q", "A"), alpha);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), alpha);
+
+    const beta = new EdiQualifier("B", "Beta");
+    assigned.splice(0, 1, beta);
+
+    assert.deepStrictEqual(element.getCodes()!.map((code) => code.value), ["B"]);
+    assert.strictEqual(releaseSchema.getQualifier("Q", "B"), beta);
+    assert.strictEqual(element.getCodeOrNullByValue("B"), beta);
+    assert.strictEqual(element.getCodeByValue("B"), beta);
+    assert.strictEqual(element.getQualifierDesc("B"), "Beta");
+    assert.strictEqual(releaseSchema.getQualifier("Q", "A"), undefined);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+    assert.strictEqual(element.getQualifierDesc("A"), null);
+    assert.strictEqual(element.getCodeByValue("A").desc, "No code found for A");
+
+    // addQualifier still works on the externally owned group.
+    releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.strictEqual(element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(element.getCodeOrNullByValue("B"), beta);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+  });
+
+  test("should keep first-wins when a retained assigned array entry is replaced with a duplicate", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    const alpha = new EdiQualifier("A", "Alpha");
+    const beta = new EdiQualifier("B", "Beta");
+    const assigned = [alpha, beta];
+
+    releaseSchema.qualifiers["Q"] = assigned;
+    assert.strictEqual(releaseSchema.getQualifier("Q", "B"), beta);
+
+    const beta2 = new EdiQualifier("B", "B2");
+    assigned[0] = beta2;
+
+    assert.strictEqual(releaseSchema.getQualifier("Q", "B"), beta2);
+    assert.strictEqual(element.getCodeOrNullByValue("B"), beta2);
+    assert.strictEqual(element.getCodeByValue("B"), beta2);
+    assert.strictEqual(element.getQualifierDesc("B"), "B2");
+    assert.strictEqual(releaseSchema.getQualifier("Q", "A"), undefined);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+  });
+
+  test("should stay consistent when a retained assigned array is mutated after replacing the whole qualifiers record", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    const alpha = new EdiQualifier("A", "Alpha");
+    const assigned = [alpha];
+
+    releaseSchema.qualifiers = { "Q": assigned };
+    assert.strictEqual(releaseSchema.getQualifier("Q", "A"), alpha);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), alpha);
+
+    const beta = new EdiQualifier("B", "Beta");
+    assigned[0] = beta;
+
+    assert.strictEqual(releaseSchema.getQualifier("Q", "B"), beta);
+    assert.strictEqual(element.getCodeOrNullByValue("B"), beta);
+    assert.strictEqual(element.getCodeByValue("B"), beta);
+    assert.strictEqual(element.getQualifierDesc("B"), "Beta");
+    assert.strictEqual(releaseSchema.getQualifier("Q", "A"), undefined);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+    assert.strictEqual(element.getQualifierDesc("A"), null);
+    assert.strictEqual(element.getCodeByValue("A").desc, "No code found for A");
+  });
+
 });

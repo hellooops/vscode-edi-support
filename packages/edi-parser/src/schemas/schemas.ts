@@ -58,6 +58,12 @@ export class EdiReleaseSchema {
 
   public release: string;
   public qualifiers: Record<string, EdiQualifier[]>;
+  private qualifiersProxy: Record<string, EdiQualifier[]>;
+  // Groups whose array was supplied by a consumer: the consumer may retain
+  // the raw array and mutate it bypassing the Proxy, so cached lookups for
+  // these groups would go stale.
+  private externallyOwnedQualifierGroups: Set<string>;
+  private _assigningQualifierInternally: boolean;
   // Raw (unproxied) group arrays backing the public qualifiers Proxy.
   private _rawQualifierLists: Map<string, EdiQualifier[]>;
   private _qualifierListProxies: WeakMap<EdiQualifier[], EdiQualifier[]>;
@@ -79,16 +85,23 @@ export class EdiReleaseSchema {
     this._qualifierListProxies = new WeakMap();
     this._qualifierListRaws = new WeakMap();
     this.qualifierMap = new Map();
+    this.externallyOwnedQualifierGroups = new Set();
+    this._assigningQualifierInternally = false;
     // Null-prototype target so group names like "toString"/"__proto__" cannot
     // collide with Object.prototype. The Proxy invalidates the cached index
     // for a group whenever its array is assigned or deleted through it.
     const qualifiersTarget = Object.create(null) as Record<string, EdiQualifier[]>;
-    this.qualifiers = new Proxy(qualifiersTarget, {
+    const qualifiersProxy = new Proxy(qualifiersTarget, {
       set: (_target, property, value) => {
         if (typeof property !== "string") {
           return Reflect.set(_target, property, value);
         }
         this.qualifierMap.delete(property);
+        if (this._assigningQualifierInternally) {
+          this.externallyOwnedQualifierGroups.delete(property);
+        } else {
+          this.externallyOwnedQualifierGroups.add(property);
+        }
         if (Array.isArray(value)) {
           const rawList = this.unwrapQualifierList(value as EdiQualifier[]);
           this._rawQualifierLists.set(property, rawList);
@@ -101,6 +114,7 @@ export class EdiReleaseSchema {
         if (typeof property === "string") {
           this.qualifierMap.delete(property);
           this._rawQualifierLists.delete(property);
+          this.externallyOwnedQualifierGroups.delete(property);
         }
         return Reflect.deleteProperty(_target, property);
       },
@@ -109,6 +123,11 @@ export class EdiReleaseSchema {
           return Reflect.defineProperty(_target, property, descriptor);
         }
         this.qualifierMap.delete(property);
+        if (this._assigningQualifierInternally) {
+          this.externallyOwnedQualifierGroups.delete(property);
+        } else {
+          this.externallyOwnedQualifierGroups.add(property);
+        }
         if ("value" in descriptor && Array.isArray(descriptor.value)) {
           const rawList = this.unwrapQualifierList(descriptor.value as EdiQualifier[]);
           this._rawQualifierLists.set(property, rawList);
@@ -119,6 +138,8 @@ export class EdiReleaseSchema {
         return Reflect.defineProperty(_target, property, descriptor);
       },
     });
+    this.qualifiersProxy = qualifiersProxy;
+    this.qualifiers = qualifiersProxy;
     if (raw.Qualifiers) {
       for (const qualifierName of Object.keys(raw.Qualifiers)) {
         const qualifier = raw.Qualifiers[qualifierName];
@@ -210,17 +231,31 @@ export class EdiReleaseSchema {
     return { list, length: list.length, byValue, indexByValue, valueMutationVersion: qualifierValueMutationVersion };
   }
 
+  private assignQualifierListInternally(name: string, list: EdiQualifier[]) {
+    this._assigningQualifierInternally = true;
+    try {
+      this.qualifiers[name] = list;
+    } finally {
+      this._assigningQualifierInternally = false;
+    }
+  }
+
+  private isExternallyOwnedQualifierGroup(name: string): boolean {
+    return this.qualifiers !== this.qualifiersProxy || this.externallyOwnedQualifierGroups.has(name);
+  }
+
   public addQualifier(name: string, value: string, desc: string) {
     if (!Object.prototype.hasOwnProperty.call(this.qualifiers, name)) {
-      this.qualifiers[name] = [];
+      this.assignQualifierListInternally(name, []);
     }
 
     let list = this.getRawQualifierList(name);
     if (!list) {
-      this.qualifiers[name] = [];
+      this.assignQualifierListInternally(name, []);
       list = this.getRawQualifierList(name)!;
     }
 
+    const externallyOwned = this.isExternallyOwnedQualifierGroup(name);
     const entry = this.qualifierMap.get(name);
     const cacheCurrent = !!entry
       && entry.list === list
@@ -233,7 +268,9 @@ export class EdiReleaseSchema {
     // and a current cache can be updated incrementally in O(1).
     list.push(qualifier);
 
-    if (cacheCurrent && entry) {
+    if (externallyOwned) {
+      this.qualifierMap.delete(name);
+    } else if (cacheCurrent && entry) {
       entry.length = list.length;
       entry.valueMutationVersion = qualifierValueMutationVersion;
       if (!entry.byValue.has(value)) {
@@ -253,6 +290,7 @@ export class EdiReleaseSchema {
     if (!Object.prototype.hasOwnProperty.call(this.qualifiers, name)) {
       this.qualifierMap.delete(name);
       this._rawQualifierLists.delete(name);
+      this.externallyOwnedQualifierGroups.delete(name);
       return undefined;
     }
 
@@ -260,6 +298,13 @@ export class EdiReleaseSchema {
     if (!list) {
       this.qualifierMap.delete(name);
       return undefined;
+    }
+
+    if (this.isExternallyOwnedQualifierGroup(name)) {
+      // The consumer may hold the raw array and mutate it without going
+      // through the Proxy, so no cached index can be trusted for this group.
+      this.qualifierMap.delete(name);
+      return list.find((q) => q?.value === value);
     }
 
     let entry = this.qualifierMap.get(name);
