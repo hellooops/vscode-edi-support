@@ -1355,6 +1355,87 @@ suite("EDI Preview Webview Test Suite", () => {
     }
   });
 
+  test("WebviewProvider update should prefer live active editor offset over stale recorded offset when an earlier-line edit shifts the segment without a selection event", async () => {
+    const originalGetEdiParser = EdiUtils.getEdiParser;
+    const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;
+    const originalGetSegmentOrElementByPosition = EdiUtils.getSegmentOrElementByPosition;
+    const postedMessages: any[] = [];
+    const lookupOffsets: number[] = [];
+    const provider = new WebviewProvider("test.x12", {
+      subscriptions: [],
+    } as unknown as vscode.ExtensionContext);
+    provider.panel = {
+      webview: {
+        postMessage: async (message: unknown) => {
+          postedMessages.push(message);
+          return true;
+        },
+      },
+    } as any;
+    (provider as any).webviewReady = true;
+
+    // before the edit the segment starts at 108; inserting two characters at
+    // the end of the line above it shifts it to 110 while the cursor stays
+    // at (line 1, character 0), so no new selection event fires
+    const oldDocument = createPreviewTestDocument(108);
+    const shiftedDocument = createPreviewTestDocument(110);
+    provider.ediDocument = oldDocument;
+    const document = EdiMockFactory.createMockDocument(`${"x".repeat(109)}\nISA*00*~`, "x12");
+    const selection = new vscode.Selection(1, 0, 1, 0);
+
+    try {
+      (EdiUtils as any).getEdiParser = () => ({
+        parser: {},
+        ediType: EdiType.X12,
+      });
+      (EdiUtils as any).getParsedEdiDocument = async () => shiftedDocument;
+      (EdiUtils as any).getSegmentOrElementByPosition = (offset: number, segments: unknown) => {
+        lookupOffsets.push(offset);
+        return originalGetSegmentOrElementByPosition(offset, segments as any);
+      };
+
+      await provider.onSelectionChange(108);
+      assert.strictEqual((provider as any).lastSelectionOffset, 108);
+      assert.deepStrictEqual(postedMessages, [{
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:108:116",
+          elementNodeKey: undefined,
+        },
+      }]);
+
+      // the edit shifts the segment to 110 without firing onSelectionChange;
+      // the live editor for the same document now resolves the unchanged
+      // (line, character) cursor to offset 110
+      Object.defineProperty(vscode.window, "activeTextEditor", {
+        value: { document, selection },
+        configurable: true,
+      });
+      assert.strictEqual(document.offsetAt(selection.start), 110);
+      assert.strictEqual((provider as any).lastSelectionOffset, 108);
+
+      await provider.update(document);
+
+      // update must post active for the shifted segment at 110, not the
+      // stale offset 108 (which would resolve to no segment at all)
+      assert.deepStrictEqual(lookupOffsets, [108, 110]);
+      assert.strictEqual((provider as any).lastSelectionOffset, 110);
+      assert.strictEqual(postedMessages.length, 3);
+      assert.strictEqual(postedMessages[1].name, "fileChange");
+      assert.deepStrictEqual(postedMessages[2], {
+        name: "active",
+        data: {
+          segmentNodeKey: "segment:ISA:110:118",
+          elementNodeKey: undefined,
+        },
+      });
+    } finally {
+      (EdiUtils as any).getEdiParser = originalGetEdiParser;
+      (EdiUtils as any).getParsedEdiDocument = originalGetParsedEdiDocument;
+      (EdiUtils as any).getSegmentOrElementByPosition = originalGetSegmentOrElementByPosition;
+    }
+  });
+
   test("WebviewProvider should post active after update when selection arrived before the first ediDocument loaded", async () => {
     const originalGetEdiParser = EdiUtils.getEdiParser;
     const originalGetParsedEdiDocument = EdiUtils.getParsedEdiDocument;

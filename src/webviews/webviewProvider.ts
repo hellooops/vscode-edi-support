@@ -159,9 +159,8 @@ export default class WebviewProvider {
       data: this.previewDocument
     };
     await this.postMessageWhenReady(vcm);
-    const selectionOffset = this.lastSelectionOffset !== undefined
-      ? this.lastSelectionOffset
-      : this.getSelectionOffsetFromActiveEditor(document);
+    const selectionOffset =
+      this.getSelectionOffsetFromActiveEditor(document) ?? this.lastSelectionOffset;
     if (selectionOffset !== undefined) {
       await this.onSelectionChange(selectionOffset);
     }
