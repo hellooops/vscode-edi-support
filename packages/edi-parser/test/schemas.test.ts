@@ -4,6 +4,7 @@ import { root, schemasModule } from "./helpers/runtime";
 
 const { getBuiltInSchema, loadBuiltInSchemaBundle } = root as typeof import("../dist");
 const {
+  EdiQualifier,
   EdiReleaseSchema,
   EdiReleaseSchemaElement,
   EdiReleaseSchemaSegment,
@@ -356,6 +357,284 @@ suite("edi-parser schemas", () => {
     assert.strictEqual(clonedSchema.hasQualifierGroup("toString"), true);
     assert.strictEqual(clonedSchema.getQualifier("toString", "A1")!.desc, "Built-in toString group code");
     assert.strictEqual(clonedSchema.hasQualifierGroup("constructor"), false);
+  });
+
+  const makeDirectMutationSchema = (qualifiers: Record<string, Record<string, string>> = {
+    "Q": { "A": "Alpha" },
+  }) => {
+    const releaseSchema = new EdiReleaseSchema({
+      Release: "test-direct-mutation",
+      Qualifiers: qualifiers,
+    });
+    const element = new EdiReleaseSchemaElement(
+      { Id: "X01", Desc: "Test element", QualifierRef: "Q" },
+      releaseSchema,
+    );
+    return { releaseSchema, element };
+  };
+
+  test("should find qualifiers pushed directly onto the public qualifiers array", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    const beta = new EdiQualifier("B", "Beta");
+
+    releaseSchema.qualifiers["Q"].push(beta);
+
+    assert.deepStrictEqual(element.getCodes()!.map((code) => code.value), ["A", "B"]);
+    assert.strictEqual(releaseSchema.getQualifier("Q", "B"), beta);
+    assert.strictEqual(element.getCodeOrNullByValue("B"), beta);
+    assert.strictEqual(element.getCodeByValue("B"), beta);
+    assert.strictEqual(element.getQualifierDesc("B"), "Beta");
+    assert.strictEqual(element.getCodeOrNullByValue("A")!.desc, "Alpha");
+  });
+
+  test("should find qualifiers after reassigning a public qualifiers group array", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    const gamma = new EdiQualifier("C", "Gamma");
+
+    releaseSchema.qualifiers["Q"] = [gamma];
+
+    assert.strictEqual(element.getCodes(), releaseSchema.qualifiers["Q"]);
+    assert.strictEqual(releaseSchema.getQualifier("Q", "C"), gamma);
+    assert.strictEqual(element.getCodeOrNullByValue("C"), gamma);
+    assert.strictEqual(element.getCodeByValue("C"), gamma);
+    assert.strictEqual(element.getQualifierDesc("C"), "Gamma");
+    assert.strictEqual(releaseSchema.getQualifier("Q", "A"), undefined);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+    assert.strictEqual(element.getCodeByValue("A").desc, "No code found for A");
+    assert.strictEqual(element.getQualifierDesc("A"), null);
+  });
+
+  test("should find qualifiers in a brand-new group added directly to qualifiers", () => {
+    const { releaseSchema } = makeDirectMutationSchema();
+    const newGroupElement = new EdiReleaseSchemaElement(
+      { Id: "N01", Desc: "Test element", QualifierRef: "NEW_GROUP" },
+      releaseSchema,
+    );
+    const protoGroupElement = new EdiReleaseSchemaElement(
+      { Id: "N02", Desc: "Test element", QualifierRef: "__proto__" },
+      releaseSchema,
+    );
+    const xray = new EdiQualifier("X", "Xray");
+    const protoCode = new EdiQualifier("P", "Proto code");
+
+    assert.strictEqual(newGroupElement.getCodes(), null);
+    assert.strictEqual(releaseSchema.getQualifier("NEW_GROUP", "X"), undefined);
+
+    releaseSchema.qualifiers["NEW_GROUP"] = [xray];
+    releaseSchema.qualifiers["__proto__"] = [protoCode];
+
+    assert.strictEqual(releaseSchema.hasQualifierGroup("NEW_GROUP"), true);
+    assert.strictEqual(releaseSchema.hasQualifierGroup("__proto__"), true);
+    assert.strictEqual(releaseSchema.getQualifier("NEW_GROUP", "X"), xray);
+    assert.strictEqual(newGroupElement.getCodes(), releaseSchema.qualifiers["NEW_GROUP"]);
+    assert.strictEqual(newGroupElement.getCodeOrNullByValue("X"), xray);
+    assert.strictEqual(newGroupElement.getCodeByValue("X"), xray);
+    assert.strictEqual(newGroupElement.getQualifierDesc("X"), "Xray");
+    assert.strictEqual(releaseSchema.getQualifier("__proto__", "P"), protoCode);
+    assert.strictEqual(protoGroupElement.getCodeOrNullByValue("P"), protoCode);
+    assert.strictEqual(protoGroupElement.getQualifierDesc("P"), "Proto code");
+  });
+
+  test("should stop finding qualifiers removed via pop() or splice() on the public array", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    const beta = new EdiQualifier("B", "Beta");
+    const gamma = new EdiQualifier("C", "Gamma");
+    releaseSchema.qualifiers["Q"].push(beta, gamma);
+    assert.strictEqual(element.getCodeOrNullByValue("C"), gamma);
+
+    assert.strictEqual(releaseSchema.qualifiers["Q"].pop(), gamma);
+    assert.strictEqual(releaseSchema.getQualifier("Q", "C"), undefined);
+    assert.strictEqual(element.getCodeOrNullByValue("C"), null);
+    assert.strictEqual(element.getQualifierDesc("C"), null);
+
+    releaseSchema.qualifiers["Q"].splice(1, 1);
+    assert.deepStrictEqual(element.getCodes()!.map((code) => code.value), ["A"]);
+    assert.strictEqual(releaseSchema.getQualifier("Q", "B"), undefined);
+    assert.strictEqual(element.getCodeOrNullByValue("B"), null);
+    assert.strictEqual(element.getCodeByValue("B").desc, "No code found for B");
+    assert.strictEqual(element.getCodeOrNullByValue("A")!.desc, "Alpha");
+
+    releaseSchema.qualifiers["Q"].splice(0, 1);
+    assert.strictEqual(element.getCodes()!.length, 0);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+    assert.strictEqual(element.getQualifierDesc("A"), null);
+  });
+
+  test("should not find qualifiers after deleting their group from qualifiers", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    assert.strictEqual(element.getCodeOrNullByValue("A")!.desc, "Alpha");
+
+    delete releaseSchema.qualifiers["Q"];
+
+    assert.strictEqual(releaseSchema.hasQualifierGroup("Q"), false);
+    assert.strictEqual(element.getCodes(), null);
+    assert.strictEqual(releaseSchema.getQualifier("Q", "A"), undefined);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+    assert.strictEqual(element.getQualifierDesc("A"), null);
+    assert.strictEqual(element.getCodeByValue("A").value, "A");
+    assert.strictEqual(element.getCodeByValue("A").desc, "No codes found for X01");
+  });
+
+  test("should stay consistent after replacing the whole public qualifiers record", () => {
+    const { releaseSchema, element } = makeDirectMutationSchema();
+    const gamma = new EdiQualifier("C", "Gamma");
+
+    releaseSchema.qualifiers = { "Q": [gamma] };
+
+    assert.strictEqual(releaseSchema.getQualifier("Q", "C"), gamma);
+    assert.strictEqual(element.getCodeOrNullByValue("C"), gamma);
+    assert.strictEqual(element.getCodeOrNullByValue("A"), null);
+
+    releaseSchema.addQualifier("Q", "D", "Delta");
+    assert.strictEqual(element.getCodeOrNullByValue("D")!.desc, "Delta");
+    assert.strictEqual(element.getCodeOrNullByValue("C"), gamma);
+  });
+
+  test("should find the new code directly after same-length in-place replacement", () => {
+    // Index assignment: query the new code "B" first, without querying "A".
+    let ctx = makeDirectMutationSchema();
+    const beta = new EdiQualifier("B", "Beta");
+    ctx.releaseSchema.qualifiers["Q"][0] = beta;
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "B"), beta);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("B"), beta);
+    assert.strictEqual(ctx.element.getCodeByValue("B"), beta);
+    assert.strictEqual(ctx.element.getQualifierDesc("B"), "Beta");
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "A"), undefined);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+
+    // splice(0, 1, ...) replacement: query the new code "C" first.
+    ctx = makeDirectMutationSchema();
+    const gamma = new EdiQualifier("C", "Gamma");
+    ctx.releaseSchema.qualifiers["Q"].splice(0, 1, gamma);
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "C"), gamma);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C"), gamma);
+    assert.strictEqual(ctx.element.getQualifierDesc("C"), "Gamma");
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "A"), undefined);
+
+    // pop() + push(...): query the new code "C" first, "B" is gone.
+    ctx = makeDirectMutationSchema({ "Q": { "A": "Alpha", "B": "Beta" } });
+    const popped = ctx.element.getCodes()![1];
+    const gamma2 = new EdiQualifier("C", "Gamma");
+    assert.strictEqual(ctx.releaseSchema.qualifiers["Q"].pop(), popped);
+    ctx.releaseSchema.qualifiers["Q"].push(gamma2);
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "C"), gamma2);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C"), gamma2);
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "B"), undefined);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("B"), null);
+
+    // In-place .value mutation: query the new code "A2" first.
+    ctx = makeDirectMutationSchema();
+    const alpha = ctx.releaseSchema.qualifiers["Q"][0];
+    alpha.value = "A2";
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "A2"), alpha);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A2"), alpha);
+    assert.strictEqual(ctx.element.getQualifierDesc("A2"), "Alpha");
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "A"), undefined);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+
+    // Replacing list[0] with a duplicate of list[1] keeps first-wins.
+    ctx = makeDirectMutationSchema({ "Q": { "A": "Alpha", "B": "Beta" } });
+    const beta2 = new EdiQualifier("B", "B2");
+    ctx.releaseSchema.qualifiers["Q"][0] = beta2;
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "B"), beta2);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("B"), beta2);
+    assert.strictEqual(ctx.element.getQualifierDesc("B"), "B2");
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "A"), undefined);
+
+    // Same-value replacement returns the replacement object, not the stale one.
+    ctx = makeDirectMutationSchema();
+    const replacement = new EdiQualifier("A", "Alpha updated");
+    ctx.releaseSchema.qualifiers["Q"][0] = replacement;
+    assert.strictEqual(ctx.releaseSchema.getQualifier("Q", "A"), replacement);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), replacement);
+    assert.strictEqual(ctx.element.getQualifierDesc("A"), "Alpha updated");
+  });
+
+  test("should keep addQualifier consistent after direct qualifiers mutations", () => {
+    // After external push.
+    let ctx = makeDirectMutationSchema();
+    const beta = new EdiQualifier("B", "Beta");
+    ctx.releaseSchema.qualifiers["Q"].push(beta);
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A")!.desc, "Alpha");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("B"), beta);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeByValue("C"), ctx.releaseSchema.qualifiers["Q"].at(-1));
+
+    // After external pop.
+    ctx = makeDirectMutationSchema({ "Q": { "A": "Alpha", "B": "Beta" } });
+    ctx.releaseSchema.qualifiers["Q"].pop();
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("B"), null);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A")!.desc, "Alpha");
+
+    // After external splice removal.
+    ctx = makeDirectMutationSchema({ "Q": { "A": "Alpha", "B": "Beta" } });
+    ctx.releaseSchema.qualifiers["Q"].splice(1, 1);
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("B"), null);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+
+    // After external splice replacement (same length).
+    ctx = makeDirectMutationSchema({ "Q": { "A": "Alpha", "B": "Beta" } });
+    const zed = new EdiQualifier("Z", "Zed");
+    ctx.releaseSchema.qualifiers["Q"].splice(0, 1, zed);
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("Z"), zed);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("B")!.desc, "Beta");
+
+    // After same-length in-place index assignment.
+    ctx = makeDirectMutationSchema({ "Q": { "A": "Alpha", "B": "Beta" } });
+    const zed2 = new EdiQualifier("Z", "Zed");
+    ctx.releaseSchema.qualifiers["Q"][0] = zed2;
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("Z"), zed2);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+
+    // After in-place .value mutation.
+    ctx = makeDirectMutationSchema();
+    ctx.releaseSchema.qualifiers["Q"][0].value = "A2";
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A2")!.desc, "Alpha");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+
+    // After reassigning the group array.
+    ctx = makeDirectMutationSchema();
+    const gamma = new EdiQualifier("C", "Gamma");
+    ctx.releaseSchema.qualifiers["Q"] = [gamma];
+    ctx.releaseSchema.addQualifier("Q", "D", "Delta");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C"), gamma);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("D")!.desc, "Delta");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+
+    // After emptying the group by reassigning [].
+    ctx = makeDirectMutationSchema();
+    ctx.releaseSchema.qualifiers["Q"] = [];
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.deepStrictEqual(ctx.element.getCodes()!.map((code) => code.value), ["C"]);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+
+    // After emptying the group via length = 0.
+    ctx = makeDirectMutationSchema();
+    ctx.releaseSchema.qualifiers["Q"].length = 0;
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.deepStrictEqual(ctx.element.getCodes()!.map((code) => code.value), ["C"]);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
+
+    // After deleting the group.
+    ctx = makeDirectMutationSchema();
+    delete ctx.releaseSchema.qualifiers["Q"];
+    ctx.releaseSchema.addQualifier("Q", "C", "Gamma");
+    assert.deepStrictEqual(ctx.element.getCodes()!.map((code) => code.value), ["C"]);
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("C")!.desc, "Gamma");
+    assert.strictEqual(ctx.element.getCodeOrNullByValue("A"), null);
   });
 
 });

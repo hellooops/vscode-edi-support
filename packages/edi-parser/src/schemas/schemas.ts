@@ -21,12 +21,30 @@ export class EdiSchema {
   }
 }
 
+// Bumped whenever any EdiQualifier.value is mutated in place, so cached
+// qualifier indexes can detect such mutations with one integer comparison.
+let qualifierValueMutationVersion = 0;
+
 export class EdiQualifier {
-  public value: string;
+  public declare value: string;
   public desc: string;
 
   constructor(value: string, desc: string) {
-    this.value = value;
+    // Own enumerable accessor (initialized without bumping the mutation
+    // version) keeps the previous own-property shape while counting
+    // later in-place value mutations.
+    let _value = value;
+    Object.defineProperty(this, "value", {
+      enumerable: true,
+      configurable: true,
+      get: () => _value,
+      set: (newValue: string) => {
+        if (newValue !== _value) {
+          _value = newValue;
+          qualifierValueMutationVersion++;
+        }
+      },
+    });
     this.desc = desc;
   }
 
@@ -40,13 +58,67 @@ export class EdiReleaseSchema {
 
   public release: string;
   public qualifiers: Record<string, EdiQualifier[]>;
-  private qualifierMap: Map<string, Map<string, EdiQualifier>> = new Map();
+  // Raw (unproxied) group arrays backing the public qualifiers Proxy.
+  private _rawQualifierLists: Map<string, EdiQualifier[]>;
+  private _qualifierListProxies: WeakMap<EdiQualifier[], EdiQualifier[]>;
+  private _qualifierListRaws: WeakMap<object, EdiQualifier[]>;
+  // Cached lookup per group, validated against the public (mutable) qualifiers
+  // array and the EdiQualifier value-mutation version on every lookup.
+  private qualifierMap: Map<string, {
+    list: EdiQualifier[];
+    length: number;
+    byValue: Map<string, EdiQualifier>;
+    indexByValue: Map<string, number>;
+    valueMutationVersion: number;
+  }>;
   public segments: Record<string, EdiReleaseSchemaSegment>;
   constructor (raw: RawReleaseSchema) {
     this._rawSchema = raw;
     this.release = raw.Release;
-    // Null-prototype record so group names like "toString"/"__proto__" cannot collide with Object.prototype.
-    this.qualifiers = Object.create(null) as Record<string, EdiQualifier[]>;
+    this._rawQualifierLists = new Map();
+    this._qualifierListProxies = new WeakMap();
+    this._qualifierListRaws = new WeakMap();
+    this.qualifierMap = new Map();
+    // Null-prototype target so group names like "toString"/"__proto__" cannot
+    // collide with Object.prototype. The Proxy invalidates the cached index
+    // for a group whenever its array is assigned or deleted through it.
+    const qualifiersTarget = Object.create(null) as Record<string, EdiQualifier[]>;
+    this.qualifiers = new Proxy(qualifiersTarget, {
+      set: (_target, property, value) => {
+        if (typeof property !== "string") {
+          return Reflect.set(_target, property, value);
+        }
+        this.qualifierMap.delete(property);
+        if (Array.isArray(value)) {
+          const rawList = this.unwrapQualifierList(value as EdiQualifier[]);
+          this._rawQualifierLists.set(property, rawList);
+          return Reflect.set(_target, property, this.wrapQualifierList(rawList));
+        }
+        this._rawQualifierLists.delete(property);
+        return Reflect.set(_target, property, value);
+      },
+      deleteProperty: (_target, property) => {
+        if (typeof property === "string") {
+          this.qualifierMap.delete(property);
+          this._rawQualifierLists.delete(property);
+        }
+        return Reflect.deleteProperty(_target, property);
+      },
+      defineProperty: (_target, property, descriptor) => {
+        if (typeof property !== "string") {
+          return Reflect.defineProperty(_target, property, descriptor);
+        }
+        this.qualifierMap.delete(property);
+        if ("value" in descriptor && Array.isArray(descriptor.value)) {
+          const rawList = this.unwrapQualifierList(descriptor.value as EdiQualifier[]);
+          this._rawQualifierLists.set(property, rawList);
+          descriptor = { ...descriptor, value: this.wrapQualifierList(rawList) };
+        } else {
+          this._rawQualifierLists.delete(property);
+        }
+        return Reflect.defineProperty(_target, property, descriptor);
+      },
+    });
     if (raw.Qualifiers) {
       for (const qualifierName of Object.keys(raw.Qualifiers)) {
         const qualifier = raw.Qualifiers[qualifierName];
@@ -67,27 +139,153 @@ export class EdiReleaseSchema {
     return this.segments[name];
   }
 
+  private wrapQualifierList(list: EdiQualifier[]): EdiQualifier[] {
+    const existing = this._qualifierListProxies.get(list);
+    if (existing) {
+      return existing;
+    }
+    // Any write through the public array invalidates every group sharing
+    // this raw list (the same array may be assigned to several groups).
+    const invalidate = () => {
+      for (const [name, rawList] of this._rawQualifierLists) {
+        if (rawList === list) {
+          this.qualifierMap.delete(name);
+        }
+      }
+    };
+    const proxy = new Proxy(list, {
+      set: (target, property, value) => {
+        invalidate();
+        return Reflect.set(target, property, value);
+      },
+      deleteProperty: (target, property) => {
+        invalidate();
+        return Reflect.deleteProperty(target, property);
+      },
+      defineProperty: (target, property, descriptor) => {
+        invalidate();
+        return Reflect.defineProperty(target, property, descriptor);
+      },
+    }) as EdiQualifier[];
+    this._qualifierListProxies.set(list, proxy);
+    this._qualifierListRaws.set(proxy, list);
+    return proxy;
+  }
+
+  private unwrapQualifierList(list: EdiQualifier[]): EdiQualifier[] {
+    return this._qualifierListRaws.get(list) ?? list;
+  }
+
+  private getRawQualifierList(name: string): EdiQualifier[] | undefined {
+    if (!Object.prototype.hasOwnProperty.call(this.qualifiers, name)) {
+      return undefined;
+    }
+    const publicList = this.qualifiers[name];
+    if (!Array.isArray(publicList)) {
+      this._rawQualifierLists.delete(name);
+      this.qualifierMap.delete(name);
+      return undefined;
+    }
+    // Adopt the currently exposed array if the whole qualifiers record was
+    // replaced outside the Proxy, so lookups never read a stale raw list.
+    const unwrapped = this.unwrapQualifierList(publicList);
+    if (this._rawQualifierLists.get(name) !== unwrapped) {
+      this._rawQualifierLists.set(name, unwrapped);
+      this.qualifierMap.delete(name);
+    }
+    return unwrapped;
+  }
+
+  private buildQualifierEntry(list: EdiQualifier[]) {
+    const byValue = new Map<string, EdiQualifier>();
+    const indexByValue = new Map<string, number>();
+    for (let i = 0; i < list.length; i++) {
+      const qualifier = list[i];
+      // First entry wins, matching the previous Array.find semantics for duplicate codes.
+      if (qualifier && !byValue.has(qualifier.value)) {
+        byValue.set(qualifier.value, qualifier);
+        indexByValue.set(qualifier.value, i);
+      }
+    }
+    return { list, length: list.length, byValue, indexByValue, valueMutationVersion: qualifierValueMutationVersion };
+  }
+
   public addQualifier(name: string, value: string, desc: string) {
     if (!Object.prototype.hasOwnProperty.call(this.qualifiers, name)) {
       this.qualifiers[name] = [];
     }
 
-    const qualifier = new EdiQualifier(value, desc);
-    this.qualifiers[name].push(qualifier);
-
-    let byValue = this.qualifierMap.get(name);
-    if (!byValue) {
-      byValue = new Map<string, EdiQualifier>();
-      this.qualifierMap.set(name, byValue);
+    let list = this.getRawQualifierList(name);
+    if (!list) {
+      this.qualifiers[name] = [];
+      list = this.getRawQualifierList(name)!;
     }
-    // First entry wins, matching the previous Array.find semantics for duplicate codes.
-    if (!byValue.has(value)) {
-      byValue.set(value, qualifier);
+
+    const entry = this.qualifierMap.get(name);
+    const cacheCurrent = !!entry
+      && entry.list === list
+      && entry.length === list.length
+      && entry.valueMutationVersion === qualifierValueMutationVersion;
+    const wasEmpty = list.length === 0;
+
+    const qualifier = new EdiQualifier(value, desc);
+    // Push to the raw array directly so the invalidating Proxy is bypassed
+    // and a current cache can be updated incrementally in O(1).
+    list.push(qualifier);
+
+    if (cacheCurrent && entry) {
+      entry.length = list.length;
+      entry.valueMutationVersion = qualifierValueMutationVersion;
+      if (!entry.byValue.has(value)) {
+        entry.byValue.set(value, qualifier);
+        entry.indexByValue.set(value, list.length - 1);
+      }
+    } else if (wasEmpty) {
+      this.qualifierMap.set(name, this.buildQualifierEntry(list));
+    } else {
+      // List was mutated directly (or never indexed): drop the stale cache
+      // so the next getQualifier() rebuilds it from the full list.
+      this.qualifierMap.delete(name);
     }
   }
 
   public getQualifier(name: string, value: string): EdiQualifier | undefined {
-    return this.qualifierMap.get(name)?.get(value);
+    if (!Object.prototype.hasOwnProperty.call(this.qualifiers, name)) {
+      this.qualifierMap.delete(name);
+      this._rawQualifierLists.delete(name);
+      return undefined;
+    }
+
+    const list = this.getRawQualifierList(name);
+    if (!list) {
+      this.qualifierMap.delete(name);
+      return undefined;
+    }
+
+    let entry = this.qualifierMap.get(name);
+    if (!entry
+      || entry.list !== list
+      || entry.length !== list.length
+      || entry.valueMutationVersion !== qualifierValueMutationVersion) {
+      entry = this.buildQualifierEntry(list);
+      this.qualifierMap.set(name, entry);
+    }
+
+    const found = entry.byValue.get(value);
+    if (!found) {
+      return undefined;
+    }
+
+    const index = entry.indexByValue.get(value);
+    if (found.value !== value || index === undefined || list[index] !== found) {
+      // Defensive rebuild for mutations that bypassed the Proxy (e.g. via a
+      // retained raw array reference).
+      entry = this.buildQualifierEntry(list);
+      this.qualifierMap.set(name, entry);
+      return entry.byValue.get(value);
+    }
+
+    return found;
   }
 
   public hasQualifierGroup(name: string): boolean {
